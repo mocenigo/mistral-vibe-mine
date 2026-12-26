@@ -17888,13 +17888,15 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
     ) -> SessionBackendResult[ConfigWriteResponse]:
         """Handle a Vibex mode level selection.
 
-        Persistence works independently of thinking level. Vibex levels select
-        a system prompt variant and enable features. No effort save/restore.
+        Persistence dynamically manages the thinking effort level — when a
+        Vibex level is active, the effort is set by the persistence process,
+        not pre-set by the user. This is why Vibex levels appear in the same
+        picker as effort levels: they are dynamically coupled.
 
         Tiers:
-        - ``persistent``: cli_autonomous prompt (todo curation, autonomy)
-        - ``persistent-ppc``: cli_autonomous prompt + PPC loop
-        - ``persistent-ppc-freehand``: cli_freehand prompt + PPC loop
+        - ``persistent``: cli_autonomous prompt, effort=high
+        - ``persistent-ppc``: cli_autonomous prompt + PPC loop, effort=high
+        - ``persistent-ppc-freehand``: cli_freehand prompt + PPC loop, effort=medium
         """
         level = params.reasoning_effort
         if level is None:
@@ -17902,23 +17904,41 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 ProtocolErrorCode.INVALID_PARAMS, "Vibex level is required"
             )
 
-        prompt_map: dict[str, str] = {
-            VIBEX_LEVEL_PERSISTENT: "cli_autonomous",
-            VIBEX_LEVEL_PPC: "cli_autonomous",
-            VIBEX_LEVEL_FREEHAND: "cli_freehand",
+        # Vibex level → (prompt_id, dynamic_effort)
+        # The persistence process decides the effort dynamically.
+        level_map: dict[str, tuple[str, str]] = {
+            VIBEX_LEVEL_PERSISTENT: ("cli_autonomous", "high"),
+            VIBEX_LEVEL_PPC: ("cli_autonomous", "high"),
+            VIBEX_LEVEL_FREEHAND: ("cli_freehand", "medium"),
         }
-        prompt_id = prompt_map.get(level)
-        if prompt_id is None:
+        mapping = level_map.get(level)
+        if mapping is None:
             raise SessionBackendError(
                 ProtocolErrorCode.INVALID_PARAMS,
                 f"Unknown Vibex level: {level}",
             )
+        prompt_id, effort = mapping
 
         orchestrator = self._context.config_orchestrator
+        config = orchestrator.config
+
         ops = [
             ConfigWriteOpWire(op="set", path="/system_prompt_id", value=prompt_id),
             ConfigWriteOpWire(op="set", path="/vibex_level", value=level),
         ]
+
+        # Dynamically set the effort level on the active model.
+        # The persistence process decides this, not a pre-set base level.
+        try:
+            active_model = config.get_active_model()
+            from vibe.app_server._config_paths import model_thinking_path
+            ops.append(ConfigWriteOpWire(
+                op="set",
+                path=model_thinking_path(active_model.alias),
+                value=effort,
+            ))
+        except Exception:
+            pass
 
         target_layer = (
             OverridesLayer.NAME if params.session_only else orchestrator.writable_layer_name
