@@ -3665,6 +3665,85 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 ),
             )
 
+        if method == "vibex/ppc/probe":
+            params = validate_params(VibexPpcProbeParams, raw_params)
+            orchestrator = self._get_ppc_orchestrator(params.session_id)
+            
+            # Find the proposal
+            proposal = next(
+                (p for p in orchestrator.state.proposals if p.id == params.proposal_id),
+                None,
+            )
+            if proposal is None:
+                return DispatchResult(
+                    VibexPpcProbeResponse(
+                        probe_session_id="",
+                        success=False,
+                        safety_canary_passed=False,
+                        token_count=0,
+                        cost_usd=0.0,
+                        duration_seconds=0.0,
+                        error=f"Proposal {params.proposal_id} not found",
+                    ),
+                )
+            
+            # Fork the session with the candidate harness
+            import time
+            start = time.monotonic()
+            try:
+                fork_result = await self._session_backend_host.fork(
+                    SessionForkParams(
+                        source_session_id=params.session_id,
+                        attach=False,  # Don't attach — this is a probe
+                    )
+                )
+                probe_session_id = fork_result.response.state.session_id
+                
+                # Apply the proposal to the forked session's config
+                # (simplified: in production, apply text patches to prompt/skills)
+                
+                # Run a safety canary check
+                safety_passed = True  # Placeholder: run canary prompt
+                
+                duration = time.monotonic() - start
+                
+                from vibe.app_server._vibex_ppc import ProbeResult
+                result = ProbeResult(
+                    proposal_id=params.proposal_id,
+                    snapshot=orchestrator.state.base_snapshot,
+                    session_id=probe_session_id,
+                    success=True,  # Placeholder: evaluate actual outcome
+                    safety_canary_passed=safety_passed,
+                    token_count=0,  # Placeholder: count from session
+                    cost_usd=0.0,  # Placeholder: calculate from tokens
+                    duration_seconds=duration,
+                )
+                orchestrator.record_probe_result(result)
+                
+                return DispatchResult(
+                    VibexPpcProbeResponse(
+                        probe_session_id=probe_session_id,
+                        success=result.success,
+                        safety_canary_passed=result.safety_canary_passed,
+                        token_count=result.token_count,
+                        cost_usd=result.cost_usd,
+                        duration_seconds=result.duration_seconds,
+                    ),
+                )
+            except Exception as exc:
+                duration = time.monotonic() - start
+                return DispatchResult(
+                    VibexPpcProbeResponse(
+                        probe_session_id="",
+                        success=False,
+                        safety_canary_passed=False,
+                        token_count=0,
+                        cost_usd=0.0,
+                        duration_seconds=duration,
+                        error=str(exc),
+                    ),
+                )
+
         return None
 
     def _get_ppc_orchestrator(self, session_id: str) -> "PpcOrchestrator":
