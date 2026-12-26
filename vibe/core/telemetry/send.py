@@ -997,3 +997,65 @@ class TelemetryClient:  # noqa: PLR0904 - one typed send_* method per event
         if hours_since_last_refresh is not None:
             payload["hours_since_last_refresh"] = hours_since_last_refresh
         self.send_telemetry_event("vibe.oidc_refresh.rejected", payload)
+
+    # ─── Vibex PPC loop (ADR 0025) ───────────────────────────────────────
+
+    def send_vibex_level_selected(
+        self, *, level: str, prompt_id: str, effort: str
+    ) -> None:
+        """A Vibex persistence level was selected in the thinking picker."""
+        self.send_telemetry_event(
+            "vibe.vibex_level.selected",
+            {"level": level, "prompt_id": prompt_id, "effort": effort},
+        )
+
+    def send_ppc_proposal_created(
+        self,
+        *,
+        component: str,
+        gate_passed: bool,
+        gate_errors_count: int,
+        gate_warnings_count: int,
+    ) -> None:
+        """A harness optimization proposal was submitted and gated."""
+        self.send_telemetry_event(
+            "vibe.ppc_proposal.created",
+            {
+                "component": component,
+                "gate_passed": gate_passed,
+                "gate_errors_count": gate_errors_count,
+                "gate_warnings_count": gate_warnings_count,
+            },
+        )
+
+    def send_ppc_probe_completed(
+        self,
+        *,
+        component: str,
+        success: bool,
+        safety_passed: bool,
+        duration_ms: int,
+        has_error: bool,
+    ) -> None:
+        """A probe (forked session with candidate harness) finished."""
+        payload: dict[str, Any] = {
+            "component": component,
+            "success": success,
+            "safety_passed": safety_passed,
+            "duration_ms": duration_ms,
+        }
+        if has_error:
+            payload["has_error"] = True
+        self.send_telemetry_event("vibe.ppc_probe.completed", payload)
+
+    def send_ppc_decision_made(
+        self,
+        *,
+        has_winner: bool,
+        candidates_count: int,
+    ) -> None:
+        """The selector chose a winning proposal or rejected all candidates."""
+        self.send_telemetry_event(
+            "vibe.ppc_decision.made",
+            {"has_winner": has_winner, "candidates_count": candidates_count},
+        )

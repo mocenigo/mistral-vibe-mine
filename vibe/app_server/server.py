@@ -3595,6 +3595,11 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             VibexPpcSnapshotResponse,
         )
 
+        async def _telemetry():
+            return await self._host_handler.setup_telemetry(
+                self._initialized_client_info()
+            )
+
         # Simple per-session state: proposals and probe results stored as dicts
         if not hasattr(self, "_ppc_state"):
             self._ppc_state: dict[str, dict[str, Any]] = {}
@@ -3624,6 +3629,17 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             gate = static_gate(proposal)
             if gate.passed:
                 state["proposals"][proposal.id] = proposal
+            # Telemetry: proposal created with gate result
+            try:
+                tel = await _telemetry()
+                tel.send_ppc_proposal_created(
+                    component=params.component,
+                    gate_passed=gate.passed,
+                    gate_errors_count=len(gate.errors),
+                    gate_warnings_count=len(gate.warnings),
+                )
+            except Exception:
+                pass
             return DispatchResult(VibexPpcProposeResponse(
                 proposal_id=proposal.id,
                 gate_passed=gate.passed,
@@ -3690,6 +3706,18 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                     cost_usd=0.0,
                 )
                 state["results"].append(result)
+                # Telemetry: probe completed
+                try:
+                    tel = await _telemetry()
+                    tel.send_ppc_probe_completed(
+                        component=proposal.component,
+                        success=result.success,
+                        safety_passed=result.safety_passed,
+                        duration_ms=int(duration * 1000),
+                        has_error=False,
+                    )
+                except Exception:
+                    pass
                 return DispatchResult(VibexPpcProbeResponse(
                     probe_session_id=probe_session_id,
                     success=result.success,
@@ -3700,6 +3728,18 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 ))
             except Exception as exc:
                 duration = time.monotonic() - start
+                # Telemetry: probe failed
+                try:
+                    tel = await _telemetry()
+                    tel.send_ppc_probe_completed(
+                        component=proposal.component,
+                        success=False,
+                        safety_passed=False,
+                        duration_ms=int(duration * 1000),
+                        has_error=True,
+                    )
+                except Exception:
+                    pass
                 return DispatchResult(VibexPpcProbeResponse(
                     probe_session_id=probe_session_id,
                     success=False,
@@ -3719,6 +3759,15 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 ))
             baseline = results[0]
             winner, reason = select_winner(results[1:], baseline)
+            # Telemetry: decision made
+            try:
+                tel = await _telemetry()
+                tel.send_ppc_decision_made(
+                    has_winner=winner is not None,
+                    candidates_count=len(results) - 1,
+                )
+            except Exception:
+                pass
             return DispatchResult(VibexPpcDecideResponse(
                 winner_proposal_id=winner.proposal_id if winner else None,
                 reason=reason,

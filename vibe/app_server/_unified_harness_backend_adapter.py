@@ -17964,6 +17964,16 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 f"Failed to apply Vibex level: {exc}",
             ) from exc
 
+        # Telemetry: Vibex level selected
+        try:
+            self._telemetry.send_vibex_level_selected(
+                level=level,
+                prompt_id=prompt_id,
+                effort=effort,
+            )
+        except Exception:
+            pass
+
         from vibe.app_server.protocol import ConfigWriteResponse
 
         return SessionBackendResult(
