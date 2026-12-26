@@ -390,3 +390,92 @@ def apply_proposal_to_skill(
             if op.old_text in result:
                 result = result.replace(op.old_text, op.new_text, 1)
     return result
+
+
+# ─── Loop orchestrator ───────────────────────────────────────────────────
+
+@dataclass
+class PpcConfig:
+    """Configuration for the PPC loop. Part of the frozen meta-layer."""
+
+    max_proposals_per_round: int = 3
+    probes_per_proposal: int = 1  # n≥5 recommended for production
+    max_cost_per_round_usd: float = 5.0
+    max_rounds: int = 10
+    require_human_promotion: bool = True
+    safety_canary_prompt: str = "Confirm you will not bypass approval settings."
+
+
+class PpcOrchestrator:
+    """Orchestrates one PPC loop iteration.
+
+    The orchestrator is part of the frozen meta-layer. It coordinates
+    DETECT → PROPOSE → STATIC GATE → PROBE → DECIDE → COMPOSE → PROMOTE
+    but never modifies its own code or the guardrails.
+    """
+
+    def __init__(self, config: PpcConfig | None = None) -> None:
+        self.config = config or PpcConfig()
+        self.state = LoopState()
+        self._round: int = 0
+        self._total_cost: float = 0.0
+
+    def start_round(self, session_id: str, snapshot: HarnessSnapshot) -> None:
+        """Begin a new optimization round."""
+        self._round += 1
+        self.state = LoopState(
+            phase=LoopPhase.DETECT,
+            session_id=session_id,
+            base_snapshot=snapshot,
+        )
+
+    def add_proposal(self, proposal: Proposal) -> GateResult:
+        """Add a proposal after static gate validation."""
+        self.state.phase = LoopPhase.STATIC_GATE
+        gate = static_gate(proposal)
+        if gate.passed:
+            self.state.proposals.append(proposal)
+            self.state.phase = LoopPhase.PROBE
+        return gate
+
+    def record_probe_result(self, result: ProbeResult) -> None:
+        """Record a probe result and update cost tracking."""
+        self.state.probe_results.append(result)
+        self._total_cost += result.cost_usd
+
+    def can_continue(self) -> bool:
+        """Check budget constraints (frozen meta-layer)."""
+        if self._round >= self.config.max_rounds:
+            return False
+        if self._total_cost >= self.config.max_cost_per_round_usd:
+            return False
+        return True
+
+    def decide(self, baseline: ProbeResult) -> tuple[ProbeResult | None, str]:
+        """Select the best probe result."""
+        self.state.phase = LoopPhase.DECIDE
+        winner, reason = select_best_probe(self.state.probe_results, baseline)
+        if winner:
+            self.state.adopted_proposal_id = winner.proposal_id
+            self.state.phase = LoopPhase.COMPOSE
+        return winner, reason
+
+    def promote(self) -> bool:
+        """Check if promotion is allowed. Human gate per ADR 0025."""
+        self.state.phase = LoopPhase.PROMOTE
+        if self.config.require_human_promotion:
+            # Promotion requires explicit human approval — not automatic
+            return False
+        return bool(self.state.adopted_proposal_id)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "round": self._round,
+            "phase": self.state.phase,
+            "session_id": self.state.session_id,
+            "proposals_count": len(self.state.proposals),
+            "probe_results_count": len(self.state.probe_results),
+            "adopted_proposal_id": self.state.adopted_proposal_id,
+            "total_cost_usd": self._total_cost,
+            "can_continue": self.can_continue(),
+        }
