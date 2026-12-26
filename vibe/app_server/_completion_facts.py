@@ -718,6 +718,10 @@ def offered_thinking_levels(
     The levels the config lists, else the model's known levels, or the default
     set for a model nobody describes, plus the level the config sets when it is
     not among them: the provider, not Vibe, says whether the model takes it.
+
+    Vibex mode levels are appended after the standard levels. They are mode
+    selectors (system prompt + features), not reasoning efforts sent to the
+    provider.
     """
     if _lists_thinking_levels(model) or support is None:
         offered: tuple[ThinkingLevel, ...] = tuple(model.thinking_levels)
@@ -727,6 +731,9 @@ def offered_thinking_levels(
         offered = support.levels
     if model.thinking_is_set and model.thinking not in offered:
         offered = _with_level(offered, model.thinking)
+    # Append Vibex mode levels after the standard effort levels
+    from vibe.config_values import VIBEX_LEVELS
+    offered = (*offered, *VIBEX_LEVELS)
     return offered
 
 

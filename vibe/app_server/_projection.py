@@ -259,11 +259,15 @@ def _route_facts(
         levels = list(model.thinking_levels)
         if thinking not in levels:
             levels.append(thinking)
+        from vibe.config_values import VIBEX_LEVELS
+        levels.extend(VIBEX_LEVELS)
         return _RouteFacts(model.auto_compact_threshold, thinking, levels)
+    from vibe.config_values import VIBEX_LEVELS
+    vibex_extended = list(facts.thinking_levels) + list(VIBEX_LEVELS)
     return _RouteFacts(
         facts.compaction_threshold,
         facts.thinking,
-        list(facts.thinking_levels),
+        vibex_extended,
         facts.threshold_warning,
     )
 

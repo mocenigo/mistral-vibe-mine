@@ -24,6 +24,7 @@ class Prompt(StrEnum):
 class SystemPrompt(Prompt):
     CLI = auto()
     CLI_AUTONOMOUS = auto()
+    CLI_FREEHAND = auto()
     EXPLORE = auto()
     TESTS = auto()
     MINIMAL = auto()

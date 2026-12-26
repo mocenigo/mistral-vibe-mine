@@ -1266,6 +1266,12 @@ from vibe.core.config.layers.model_catalog import (
 )
 from vibe.core.config.layers.overrides import OverridesLayer
 from vibe.core.config.models import ModelConfig, standard_thinking_level
+from vibe.config_values import (
+    VIBEX_LEVEL_FREEHAND,
+    VIBEX_LEVEL_PERSISTENT,
+    VIBEX_LEVEL_PPC,
+    is_vibex_level,
+)
 from vibe.core.config.orchestrator import ConfigOrchestrator, ConfigPatchValidationError
 from vibe.core.config.vibe_schema import outside_workdir_denied
 from vibe.core.experiments.active import ExperimentName, ExperimentSurface
@@ -17828,6 +17834,11 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         """
         self._require_session(params.session_id)
         if params.reasoning_effort is not None:
+            # Vibex mode levels are intercepted here: they select a system
+            # prompt variant and enable features, rather than being sent to
+            # the model provider as a reasoning effort.
+            if is_vibex_level(params.reasoning_effort):
+                return await self._write_vibex_level(params)
             # As the config saves it, so checks against the saved level match.
             level = standard_thinking_level(params.reasoning_effort)
             if not level:
@@ -17866,6 +17877,90 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         if params.session_only:
             return await self._write_session_model_config(params)
         return await self._write_default_model_config(params)
+
+    async def _write_vibex_level(
+        self, params: ModelConfigWriteParams
+    ) -> SessionBackendResult[ConfigWriteResponse]:
+        """Handle a Vibex mode level selection.
+
+        Vibex levels are mode selectors, not reasoning efforts. They set the
+        system prompt variant and enable features rather than being sent to
+        the model provider.
+
+        Tiers:
+        - ``persistent``: cli_autonomous prompt (todo curation, autonomy)
+        - ``persistent-ppc``: cli_autonomous prompt + PPC loop (not yet implemented)
+        - ``persistent-ppc-freehand``: cli_freehand prompt + PPC loop (not yet implemented)
+        """
+        level = params.reasoning_effort
+        if level is None:
+            raise SessionBackendError(
+                ProtocolErrorCode.INVALID_PARAMS, "Vibex level is required"
+            )
+
+        # Map Vibex level to system prompt variant
+        prompt_map: dict[str, str] = {
+            VIBEX_LEVEL_PERSISTENT: "cli_autonomous",
+            VIBEX_LEVEL_PPC: "cli_autonomous",
+            VIBEX_LEVEL_FREEHAND: "cli_freehand",
+        }
+        prompt_id = prompt_map.get(level)
+        if prompt_id is None:
+            raise SessionBackendError(
+                ProtocolErrorCode.INVALID_PARAMS,
+                f"Unknown Vibex level: {level}",
+            )
+
+        # Build config write ops to set the system prompt
+        ops = [
+            ConfigWriteOpWire(
+                op="set",
+                path="/system_prompt_id",
+                value=prompt_id,
+            )
+        ]
+
+        # For tiers 2 and 3, also record the Vibex level for feature gating
+        # (PPC loop enablement will be added when the architecture lands)
+        ops.append(
+            ConfigWriteOpWire(
+                op="set",
+                path="/vibex_level",
+                value=level,
+            )
+        )
+
+        orchestrator = self._context.config_orchestrator
+        target_layer = (
+            OverridesLayer.NAME if params.session_only else orchestrator.writable_layer_name
+        )
+
+        from vibe.app_server._config_write import config_write_ops_to_patches
+
+        patches = config_write_ops_to_patches(
+            orchestrator.config,
+            ops,
+            sparse_override_model_aliases=set(),
+        )
+
+        # Apply the patches through the orchestrator
+        try:
+            result = await orchestrator.apply_patches(
+                patches,
+                target_layer_name=target_layer,
+                reason=f"vibex level: {level}",
+            )
+        except Exception as exc:
+            raise SessionBackendError(
+                ProtocolErrorCode.INVALID_PARAMS,
+                f"Failed to apply Vibex level: {exc}",
+            ) from exc
+
+        from vibe.app_server.protocol import ConfigWriteResponse
+
+        return SessionBackendResult(
+            response=ConfigWriteResponse(applied=True),
+        )
 
     async def _write_default_model_config(
         self, params: ModelConfigWriteParams
