@@ -258,6 +258,11 @@ SERVER_METHODS: tuple[str, ...] = (
     "session/markAsSeen",
     "session/markAsUnseen",
     "session/mcpApp/callTool",
+    "vibex/ppc/snapshot",
+    "vibex/ppc/propose",
+    "vibex/ppc/probe",
+    "vibex/ppc/decide",
+    "vibex/ppc/status",
     "session/mcpApp/readResource",
     "session/move",
     "session/pendingCallback/answer",
@@ -795,6 +800,83 @@ class SessionContinueParams(SessionOpenParams):
 class SessionContinueResponse(EventWatermarkResponse):
     state: PublicSessionState
     runtime_generation: OptionalRuntimeGeneration = None
+
+
+# ─── Vibex PPC loop RPCs (ADR 0025) ──────────────────────────────────────
+
+class VibexPpcSnapshotParams(ProtocolModel):
+    """Capture an immutable harness snapshot for a session."""
+
+    session_id: str
+
+
+class VibexPpcSnapshotResponse(ProtocolModel):
+    """The captured snapshot."""
+
+    snapshot: dict[str, Any]
+
+
+class VibexPpcProposeParams(ProtocolModel):
+    """Submit a harness improvement proposal."""
+
+    session_id: str
+    component: str
+    description: str
+    ops: list[dict[str, Any]]
+    base_snapshot_digest: str
+
+
+class VibexPpcProposeResponse(ProtocolModel):
+    """Result of the static gate on a proposal."""
+
+    proposal_id: str
+    gate_passed: bool
+    gate_errors: list[str] = Field(default_factory=list)
+    gate_warnings: list[str] = Field(default_factory=list)
+
+
+class VibexPpcProbeParams(ProtocolModel):
+    """Run a probe: fork the session with a candidate harness."""
+
+    session_id: str
+    proposal_id: str
+
+
+class VibexPpcProbeResponse(ProtocolModel):
+    """Result of a probe run."""
+
+    probe_session_id: str
+    success: bool
+    safety_canary_passed: bool
+    token_count: int
+    cost_usd: float
+    duration_seconds: float
+    error: str = ""
+
+
+class VibexPpcDecideParams(ProtocolModel):
+    """Select the best probe result."""
+
+    session_id: str
+
+
+class VibexPpcDecideResponse(ProtocolModel):
+    """The selection outcome."""
+
+    winner_proposal_id: str | None = None
+    reason: str
+
+
+class VibexPpcStatusParams(ProtocolModel):
+    """Get the current PPC loop status."""
+
+    session_id: str
+
+
+class VibexPpcStatusResponse(ProtocolModel):
+    """Current loop state."""
+
+    status: dict[str, Any]
 
 
 class SessionForkParams(ProtocolModel):
