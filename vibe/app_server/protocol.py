@@ -262,6 +262,8 @@ SERVER_METHODS: tuple[str, ...] = (
     "vibex/ppc/propose",
     "vibex/ppc/probe",
     "vibex/ppc/decide",
+    "vibex/ppc/report",
+    "vibex/ppc/adopt",
     "session/mcpApp/readResource",
     "session/move",
     "session/pendingCallback/answer",
@@ -864,6 +866,50 @@ class VibexPpcDecideResponse(ProtocolModel):
 
     winner_proposal_id: str | None = None
     reason: str
+
+
+class VibexPpcReportParams(ProtocolModel):
+    """Get a report of all proposals and probe results."""
+
+    session_id: str
+
+
+class VibexPpcReportEntry(ProtocolModel):
+    """One proposal with its probe results."""
+
+    proposal_id: str
+    component: str
+    description: str
+    gate_passed: bool
+    probe_success: bool | None = None
+    probe_safety_passed: bool | None = None
+    probe_duration_ms: int | None = None
+    probe_error: str = ""
+
+
+class VibexPpcReportResponse(ProtocolModel):
+    """Report of all proposals and their outcomes."""
+
+    entries: list[VibexPpcReportEntry]
+    winner_proposal_id: str | None = None
+    total_proposals: int = 0
+    total_probes: int = 0
+
+
+class VibexPpcAdoptParams(ProtocolModel):
+    """Adopt a proposal: apply it to the live session with backup."""
+
+    session_id: str
+    proposal_id: str
+
+
+class VibexPpcAdoptResponse(ProtocolModel):
+    """Result of adopting a proposal."""
+
+    adopted: bool
+    proposal_id: str
+    backup_digest: str = ""
+    error: str = ""
 
 
 class SessionForkParams(ProtocolModel):

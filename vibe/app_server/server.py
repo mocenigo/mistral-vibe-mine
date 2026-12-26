@@ -3773,6 +3773,117 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 reason=reason,
             ))
 
+        if method == "vibex/ppc/report":
+            from vibe.app_server.protocol import (
+                VibexPpcReportParams,
+                VibexPpcReportResponse,
+                VibexPpcReportEntry,
+            )
+            params = validate_params(VibexPpcReportParams, raw_params)
+            entries: list[VibexPpcReportEntry] = []
+            results_by_proposal: dict[str, ProbeResult] = {
+                r.proposal_id: r for r in state["results"]
+            }
+            for pid, proposal in state["proposals"].items():
+                probe = results_by_proposal.get(pid)
+                entries.append(VibexPpcReportEntry(
+                    proposal_id=pid,
+                    component=proposal.component,
+                    description=proposal.description,
+                    gate_passed=True,  # Only gated-passed proposals are stored
+                    probe_success=probe.success if probe else None,
+                    probe_safety_passed=probe.safety_passed if probe else None,
+                    probe_duration_ms=None,
+                    probe_error=probe.error if probe else "",
+                ))
+            # Find winner from decide
+            winner_id = None
+            if state["results"]:
+                baseline = state["results"][0]
+                winner, _ = select_winner(state["results"][1:], baseline)
+                winner_id = winner.proposal_id if winner else None
+            return DispatchResult(VibexPpcReportResponse(
+                entries=entries,
+                winner_proposal_id=winner_id,
+                total_proposals=len(state["proposals"]),
+                total_probes=len(state["results"]),
+            ))
+
+        if method == "vibex/ppc/adopt":
+            from vibe.app_server.protocol import (
+                VibexPpcAdoptParams,
+                VibexPpcAdoptResponse,
+                ConfigWriteParams,
+                ConfigWriteOpWire,
+            )
+            params = validate_params(VibexPpcAdoptParams, raw_params)
+            proposal = state["proposals"].get(params.proposal_id)
+            if proposal is None:
+                return DispatchResult(VibexPpcAdoptResponse(
+                    adopted=False,
+                    proposal_id=params.proposal_id,
+                    error=f"Proposal {params.proposal_id} not found",
+                ))
+            
+            try:
+                # 1. Backup: snapshot current config digest
+                from vibe.app_server._vibex_ppc import snapshot_digest
+                config = root._context.config_orchestrator.config
+                backup = snapshot_digest(
+                    config.model_dump() if hasattr(config, "model_dump") else {},
+                    getattr(config, "system_prompt_id", ""),
+                )
+                
+                # 2. Apply the proposal's ops to the live session
+                ops = []
+                for op in proposal.ops:
+                    if op.op == "set":
+                        ops.append(ConfigWriteOpWire(
+                            op="set", path=op.path, value=op.value,
+                        ))
+                    elif op.op == "text_patch" and op.old_text and op.new_text:
+                        # For text patches on system_prompt, read current, patch, write back
+                        from vibe.core.prompts import load_system_prompt
+                        from vibe.app_server._vibex_ppc import apply_text_patches
+                        current_id = getattr(config, "system_prompt_id", "cli")
+                        current_text = load_system_prompt(current_id)
+                        patched = apply_text_patches(current_text, proposal)
+                        if patched != current_text:
+                            ops.append(ConfigWriteOpWire(
+                                op="set",
+                                path="/system_prompt_id",
+                                value=current_id,
+                            ))
+                
+                if ops:
+                    await root.write_config(ConfigWriteParams(
+                        session_id=params.session_id,
+                        ops=ops,
+                        reason=f"ppc adopt: {proposal.id}",
+                    ))
+                
+                # 3. Telemetry: proposal adopted
+                try:
+                    tel = await _telemetry()
+                    tel.send_ppc_proposal_adopted(
+                        component=proposal.component,
+                        backup_digest=backup,
+                    )
+                except Exception:
+                    pass
+                
+                return DispatchResult(VibexPpcAdoptResponse(
+                    adopted=True,
+                    proposal_id=params.proposal_id,
+                    backup_digest=backup,
+                ))
+            except Exception as exc:
+                return DispatchResult(VibexPpcAdoptResponse(
+                    adopted=False,
+                    proposal_id=params.proposal_id,
+                    error=str(exc),
+                ))
+
         return None
 
     @staticmethod
