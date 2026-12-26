@@ -859,6 +859,7 @@ class VibexPpcDecideParams(ProtocolModel):
     """Select the best probe result."""
 
     session_id: str
+    anonymized: bool = False  # Use anonymized selection (pi-harness2 style)
 
 
 class VibexPpcDecideResponse(ProtocolModel):
@@ -866,6 +867,7 @@ class VibexPpcDecideResponse(ProtocolModel):
 
     winner_proposal_id: str | None = None
     reason: str
+    anonymized_labels: dict[str, str] = Field(default_factory=dict)  # label → real_id
 
 
 class VibexPpcReportParams(ProtocolModel):

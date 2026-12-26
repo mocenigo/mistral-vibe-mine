@@ -9,8 +9,11 @@ from vibe.app_server._vibex_ppc import (
     ProbeResult,
     Proposal,
     ProposalOp,
+    anonymize_candidates,
     apply_text_patches,
+    deanonymize_winner,
     select_winner,
+    select_winner_anonymized,
     snapshot_digest,
     static_gate,
 )
@@ -147,3 +150,68 @@ def test_snapshot_digest_changes_with_input() -> None:
     d1 = snapshot_digest({"a": 1}, "prompt")
     d2 = snapshot_digest({"a": 2}, "prompt")
     assert d1 != d2
+
+
+# ─── Anonymized selection ────────────────────────────────────────────────
+
+def test_anonymize_candidates_assigns_labels() -> None:
+    proposals = {
+        "prop-1": Proposal(id="prop-1", component="system_prompt", description="a", ops=[], base_digest="x"),
+        "prop-2": Proposal(id="prop-2", component="skills", description="b", ops=[], base_digest="x"),
+    }
+    results = [
+        _probe("prop-1", True, True, 1.0),
+        _probe("prop-2", True, True, 2.0),
+    ]
+    label_map, candidates = anonymize_candidates(proposals, results)
+    assert len(label_map) == 2
+    assert len(candidates) == 2
+    # Labels are A, B
+    assert "A" in label_map
+    assert "B" in label_map
+    # Candidates don't expose real IDs
+    for c in candidates:
+        assert c["label"] in ("A", "B")
+        assert "proposal_id" not in c or c.get("proposal_id", "") in ("A", "B")
+
+
+def test_anonymize_skips_proposals_without_results() -> None:
+    proposals = {
+        "prop-1": Proposal(id="prop-1", component="system_prompt", description="a", ops=[], base_digest="x"),
+        "prop-2": Proposal(id="prop-2", component="skills", description="b", ops=[], base_digest="x"),
+    }
+    results = [_probe("prop-1", True, True, 1.0)]  # Only prop-1 has results
+    label_map, candidates = anonymize_candidates(proposals, results)
+    assert len(label_map) == 1
+    assert len(candidates) == 1
+
+
+def test_deanonymize_winner() -> None:
+    label_map = {"A": "prop-1", "B": "prop-2"}
+    assert deanonymize_winner("A", label_map) == "prop-1"
+    assert deanonymize_winner("B", label_map) == "prop-2"
+    assert deanonymize_winner("C", label_map) is None
+
+
+def test_select_winner_anonymized_returns_real_id() -> None:
+    proposals = {
+        "prop-1": Proposal(id="prop-1", component="system_prompt", description="a", ops=[], base_digest="x"),
+        "prop-2": Proposal(id="prop-2", component="skills", description="b", ops=[], base_digest="x"),
+    }
+    baseline = _probe("base", False, True, 1.0)
+    results = [
+        _probe("prop-1", True, True, 2.0),
+        _probe("prop-2", True, True, 1.0),  # Lower cost wins
+    ]
+    winner_id, reason, label_map = select_winner_anonymized(proposals, results, baseline)
+    assert winner_id == "prop-2"  # Lower cost
+    assert len(label_map) == 2
+    assert "anonymized" in reason
+
+
+def test_select_winner_anonymized_no_candidates() -> None:
+    proposals: dict[str, Proposal] = {}
+    baseline = _probe("base", True, True, 1.0)
+    winner_id, reason, label_map = select_winner_anonymized(proposals, [], baseline)
+    assert winner_id is None
+    assert "No candidates" in reason

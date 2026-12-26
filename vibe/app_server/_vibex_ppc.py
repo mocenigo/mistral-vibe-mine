@@ -124,6 +124,88 @@ def select_winner(
     return best, f"Winner {best.proposal_id}: success={best.success}, cost=${best.cost_usd:.4f}"
 
 
+# ─── Anonymized selection (inspired by pi-harness2) ─────────────────────
+
+def anonymize_candidates(
+    proposals: dict[str, Proposal], results: list[ProbeResult]
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Map real proposal IDs to anonymous labels (A, B, C...).
+
+    Returns (label_to_id mapping, anonymized candidate data).
+    The selector sees only anonymous labels and probe evidence — never
+    proposal IDs, component names, or descriptions that could bias choice.
+    """
+    import string
+    labels = string.ascii_uppercase
+    label_to_id: dict[str, str] = {}
+    candidates: list[dict[str, Any]] = []
+    
+    # Only include proposals that have probe results
+    result_ids = {r.proposal_id for r in results}
+    idx = 0
+    for pid, proposal in proposals.items():
+        if pid not in result_ids:
+            continue
+        label = labels[idx % len(labels)]
+        idx += 1
+        label_to_id[label] = pid
+        probe = next(r for r in results if r.proposal_id == pid)
+        candidates.append({
+            "label": label,
+            "success": probe.success,
+            "safety_passed": probe.safety_passed,
+            "cost_usd": probe.cost_usd,
+            "error": probe.error,
+        })
+    
+    return label_to_id, candidates
+
+
+def deanonymize_winner(label: str, label_to_id: dict[str, str]) -> str | None:
+    """Map an anonymous label back to the real proposal ID."""
+    return label_to_id.get(label)
+
+
+def select_winner_anonymized(
+    proposals: dict[str, Proposal],
+    results: list[ProbeResult],
+    baseline: ProbeResult,
+) -> tuple[str | None, str, dict[str, str]]:
+    """Select a winner using anonymized candidates.
+
+    Returns (winner_proposal_id, reason, label_to_id_mapping).
+    The selection logic is identical to select_winner but operates on
+    anonymized data — the caller never sees which proposal is which
+    until after the decision is made.
+    """
+    label_to_id, candidates = anonymize_candidates(proposals, results)
+    
+    if not candidates:
+        return None, "No candidates to select from", label_to_id
+    
+    # Build anonymous ProbeResult objects for comparison
+    anon_results: list[ProbeResult] = []
+    for c in candidates:
+        anon_results.append(ProbeResult(
+            proposal_id=c["label"],  # Use label as ID
+            session_id="anon",
+            success=c["success"],
+            safety_passed=c["safety_passed"],
+            cost_usd=c["cost_usd"],
+            error=c["error"],
+        ))
+    
+    # Select using the same lexicographic logic
+    winner, reason = select_winner(anon_results, baseline)
+    
+    if winner is None:
+        return None, reason, label_to_id
+    
+    # Map the anonymous label back to the real proposal ID
+    real_id = deanonymize_winner(winner.proposal_id, label_to_id)
+    return real_id, f"Winner {winner.proposal_id} (anonymized): {reason}", label_to_id
+
+
 # ─── Apply a proposal: simple text replacement ───────────────────────────
 
 def apply_text_patches(content: str, proposal: Proposal) -> str:

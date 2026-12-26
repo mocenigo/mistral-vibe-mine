@@ -3758,7 +3758,24 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                     winner_proposal_id=None, reason="No probe results",
                 ))
             baseline = results[0]
-            winner, reason = select_winner(results[1:], baseline)
+            
+            if params.anonymized:
+                # Anonymized selection: candidates get random labels (A, B, C...)
+                # before comparison, preventing bias from proposal metadata.
+                from vibe.app_server._vibex_ppc import select_winner_anonymized
+                winner_id, reason, label_map = select_winner_anonymized(
+                    state["proposals"], results[1:], baseline
+                )
+                winner = None
+                if winner_id:
+                    winner = next(
+                        (r for r in results if r.proposal_id == winner_id), None
+                    )
+            else:
+                winner, reason = select_winner(results[1:], baseline)
+                winner_id = winner.proposal_id if winner else None
+                label_map = {}
+            
             # Telemetry: decision made
             try:
                 tel = await _telemetry()
@@ -3769,8 +3786,9 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             except Exception:
                 pass
             return DispatchResult(VibexPpcDecideResponse(
-                winner_proposal_id=winner.proposal_id if winner else None,
+                winner_proposal_id=winner_id,
                 reason=reason,
+                anonymized_labels=label_map,
             ))
 
         if method == "vibex/ppc/report":
