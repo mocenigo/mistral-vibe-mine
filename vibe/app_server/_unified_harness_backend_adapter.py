@@ -17835,8 +17835,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         self._require_session(params.session_id)
         if params.reasoning_effort is not None:
             # Vibex mode levels are intercepted here: they select a system
-            # prompt variant and enable features, rather than being sent to
-            # the model provider as a reasoning effort.
+            # prompt variant and enable features. Persistence works
+            # independently of thinking level — no pre-set base required.
             if is_vibex_level(params.reasoning_effort):
                 return await self._write_vibex_level(params)
             # As the config saves it, so checks against the saved level match.
@@ -17847,8 +17847,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 )
             params = params.model_copy(update={"reasoning_effort": level})
             
-            # Codex pattern: when leaving a Vibex level for a standard effort,
-            # restore the saved pre-Vibex thinking level and clear Vibex state.
+            # Clear Vibex state when switching to a standard effort level.
             config = self._context.config_orchestrator.config
             if getattr(config, "vibex_level", ""):
                 await self._clear_vibex_level(params.session_id, params.session_only)
@@ -17889,14 +17888,13 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
     ) -> SessionBackendResult[ConfigWriteResponse]:
         """Handle a Vibex mode level selection.
 
-        Mirrors Codex's effort_before_persistent pattern: saves the current
-        thinking level, sets an appropriate effort for the mode, and restores
-        the saved level when switching back to a standard effort.
+        Persistence works independently of thinking level. Vibex levels select
+        a system prompt variant and enable features. No effort save/restore.
 
         Tiers:
-        - ``persistent``: cli_autonomous prompt, high effort
-        - ``persistent-ppc``: cli_autonomous prompt + PPC loop, high effort
-        - ``persistent-ppc-freehand``: cli_freehand prompt + PPC loop, medium effort
+        - ``persistent``: cli_autonomous prompt (todo curation, autonomy)
+        - ``persistent-ppc``: cli_autonomous prompt + PPC loop
+        - ``persistent-ppc-freehand``: cli_freehand prompt + PPC loop
         """
         level = params.reasoning_effort
         if level is None:
@@ -17904,61 +17902,23 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 ProtocolErrorCode.INVALID_PARAMS, "Vibex level is required"
             )
 
-        orchestrator = self._context.config_orchestrator
-        config = orchestrator.config
-
-        # Map Vibex level to (prompt_id, effort_level)
-        # Codex pattern: persistent modes get elevated effort, Freehand gets less
-        level_map: dict[str, tuple[str, str]] = {
-            VIBEX_LEVEL_PERSISTENT: ("cli_autonomous", "high"),
-            VIBEX_LEVEL_PPC: ("cli_autonomous", "high"),
-            VIBEX_LEVEL_FREEHAND: ("cli_freehand", "medium"),
+        prompt_map: dict[str, str] = {
+            VIBEX_LEVEL_PERSISTENT: "cli_autonomous",
+            VIBEX_LEVEL_PPC: "cli_autonomous",
+            VIBEX_LEVEL_FREEHAND: "cli_freehand",
         }
-        mapping = level_map.get(level)
-        if mapping is None:
+        prompt_id = prompt_map.get(level)
+        if prompt_id is None:
             raise SessionBackendError(
                 ProtocolErrorCode.INVALID_PARAMS,
                 f"Unknown Vibex level: {level}",
             )
-        prompt_id, effort = mapping
 
-        # Save the current thinking level before switching (Codex pattern)
-        current_thinking = ""
-        try:
-            active_model = config.get_active_model()
-            current_thinking = active_model.thinking or ""
-        except Exception:
-            pass
-
-        # If switching FROM a vibex level TO another vibex level, keep the
-        # original saved thinking. If switching from standard, save current.
-        previous = getattr(config, "vibex_previous_thinking", "")
-        current_vibex = getattr(config, "vibex_level", "")
-        if not current_vibex and current_thinking:
-            # First time entering a Vibex level — save the standard effort
-            previous = current_thinking
-        elif current_vibex and not is_vibex_level(current_thinking):
-            # Already in a Vibex level, switching to another — keep original save
-            pass
-
+        orchestrator = self._context.config_orchestrator
         ops = [
             ConfigWriteOpWire(op="set", path="/system_prompt_id", value=prompt_id),
             ConfigWriteOpWire(op="set", path="/vibex_level", value=level),
-            ConfigWriteOpWire(op="set", path="/vibex_previous_thinking", value=previous),
         ]
-
-        # Also set the effort level on the active model (Codex pattern:
-        # persistent mode adjusts the effort)
-        try:
-            active_model = config.get_active_model()
-            from vibe.app_server._config_paths import model_thinking_path
-            ops.append(ConfigWriteOpWire(
-                op="set",
-                path=model_thinking_path(active_model.alias),
-                value=effort,
-            ))
-        except Exception:
-            pass
 
         target_layer = (
             OverridesLayer.NAME if params.session_only else orchestrator.writable_layer_name
@@ -17993,18 +17953,13 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
     async def _clear_vibex_level(
         self, session_id: str, session_only: bool
     ) -> None:
-        """Clear Vibex state when switching to a standard effort level.
-
-        Restores the default system prompt and clears the saved thinking level.
-        Mirrors Codex's persistent toggle-off restoring effort_before_persistent.
-        """
+        """Clear Vibex state when switching to a standard effort level."""
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
 
         ops = [
             ConfigWriteOpWire(op="set", path="/system_prompt_id", value="cli"),
             ConfigWriteOpWire(op="set", path="/vibex_level", value=""),
-            ConfigWriteOpWire(op="set", path="/vibex_previous_thinking", value=""),
         ]
 
         target_layer = (
