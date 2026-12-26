@@ -3605,7 +3605,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             self._ppc_state: dict[str, dict[str, Any]] = {}
         state = self._ppc_state.setdefault(
             raw_params.get("session_id", ""),
-            {"proposals": {}, "results": []},
+            {"proposals": {}, "results": [], "report_viewed": False},
         )
 
         if method == "vibex/ppc/snapshot":
@@ -3798,6 +3798,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 VibexPpcReportEntry,
             )
             params = validate_params(VibexPpcReportParams, raw_params)
+            state["report_viewed"] = True  # Mark that report was reviewed
             entries: list[VibexPpcReportEntry] = []
             results_by_proposal: dict[str, ProbeResult] = {
                 r.proposal_id: r for r in state["results"]
@@ -3835,6 +3836,15 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 ConfigWriteOpWire,
             )
             params = validate_params(VibexPpcAdoptParams, raw_params)
+            
+            # Enforce report-before-adopt (pi-harness2 workflow)
+            if not state.get("report_viewed", False) and not params.force:
+                return DispatchResult(VibexPpcAdoptResponse(
+                    adopted=False,
+                    proposal_id=params.proposal_id,
+                    error="Run vibex/ppc/report first to review results before adopting. Use force=true to skip.",
+                ))
+            
             proposal = state["proposals"].get(params.proposal_id)
             if proposal is None:
                 return DispatchResult(VibexPpcAdoptResponse(

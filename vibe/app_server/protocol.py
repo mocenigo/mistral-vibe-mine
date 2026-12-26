@@ -903,6 +903,7 @@ class VibexPpcAdoptParams(ProtocolModel):
 
     session_id: str
     proposal_id: str
+    force: bool = False  # Skip report-before-adopt check
 
 
 class VibexPpcAdoptResponse(ProtocolModel):
