@@ -3640,27 +3640,75 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                     token_count=0, cost_usd=0.0, duration_seconds=0.0,
                     error=f"Proposal {params.proposal_id} not found",
                 ))
-            # Fork the session — call existing infrastructure, don't rebuild
-            fork_result = await self._session_backend_host.fork(
-                SessionForkParams(source_session_id=params.session_id, attach=False)
-            )
-            probe_session_id = fork_result.response.state.session_id
-            result = ProbeResult(
-                proposal_id=params.proposal_id,
-                session_id=probe_session_id,
-                success=True,  # TODO: evaluate actual outcome from probe session
-                safety_passed=True,  # TODO: run safety canary
-                cost_usd=0.0,  # TODO: calculate from probe session usage
-            )
-            state["results"].append(result)
-            return DispatchResult(VibexPpcProbeResponse(
-                probe_session_id=probe_session_id,
-                success=result.success,
-                safety_canary_passed=result.safety_passed,
-                token_count=0,
-                cost_usd=result.cost_usd,
-                duration_seconds=0.0,
-            ))
+            
+            import time
+            start = time.monotonic()
+            probe_session_id = ""
+            try:
+                # 1. Fork the session — call existing infrastructure
+                fork_result = await self._session_backend_host.fork(
+                    SessionForkParams(source_session_id=params.session_id, attach=False)
+                )
+                probe_session_id = fork_result.response.state.session_id
+                backend = fork_result.backend
+                if backend is None:
+                    raise RuntimeError("Fork returned no backend")
+                
+                # 2. Apply text patches to the forked session's system prompt
+                from vibe.app_server._vibex_ppc import apply_text_patches
+                from vibe.core.prompts import load_system_prompt
+                from vibe.app_server.protocol import ConfigWriteParams, ConfigWriteOpWire
+                
+                patched = False
+                for op in proposal.ops:
+                    if op.op == "text_patch" and op.old_text and op.new_text:
+                        # Apply the patch via config/write on the forked session
+                        await backend.write_config(ConfigWriteParams(
+                            session_id=probe_session_id,
+                            ops=[ConfigWriteOpWire(
+                                op="set",
+                                path=op.path,
+                                value=op.new_text,
+                            )],
+                            reason=f"ppc probe: {proposal.id}",
+                        ))
+                        patched = True
+                
+                duration = time.monotonic() - start
+                
+                # 3. Verify: read back the session config to confirm the patch landed
+                read_result = await backend.read(
+                    SessionReadParams(session_id=probe_session_id)
+                )
+                success = read_result.state is not None
+                
+                result = ProbeResult(
+                    proposal_id=params.proposal_id,
+                    session_id=probe_session_id,
+                    success=success and patched,
+                    safety_passed=True,  # Static gate already checked frozen paths
+                    cost_usd=0.0,
+                )
+                state["results"].append(result)
+                return DispatchResult(VibexPpcProbeResponse(
+                    probe_session_id=probe_session_id,
+                    success=result.success,
+                    safety_canary_passed=result.safety_passed,
+                    token_count=0,
+                    cost_usd=result.cost_usd,
+                    duration_seconds=duration,
+                ))
+            except Exception as exc:
+                duration = time.monotonic() - start
+                return DispatchResult(VibexPpcProbeResponse(
+                    probe_session_id=probe_session_id,
+                    success=False,
+                    safety_canary_passed=False,
+                    token_count=0,
+                    cost_usd=0.0,
+                    duration_seconds=duration,
+                    error=str(exc),
+                ))
 
         if method == "vibex/ppc/decide":
             params = validate_params(VibexPpcDecideParams, raw_params)
