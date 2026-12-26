@@ -3380,6 +3380,8 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 return await self._dispatch_backend_config(root, method, raw_params)
             case "callback":
                 return await self._dispatch_backend_callback(root, method, raw_params)
+            case "vibex":
+                return await self._dispatch_vibex_ppc(root, method, raw_params)
         return None
 
     @staticmethod
@@ -3568,6 +3570,128 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             after_response=result.after_response,
             runtime_updated=runtime_updated,
         )
+
+    async def _dispatch_vibex_ppc(
+        self, root: SessionBackend, method: str, raw_params: dict[str, Any]
+    ) -> DispatchResult | None:
+        """Dispatch Vibex PPC loop methods (ADR 0025).
+
+        These are session-scoped optimization operations. The loop's frozen
+        meta-layer (guardrails, runtime, budgets) is enforced in the
+        orchestrator, not here.
+        """
+        from vibe.app_server._vibex_ppc import (
+            PpcOrchestrator,
+            Proposal,
+            ProposalOp,
+            static_gate,
+        )
+        from vibe.app_server.protocol import (
+            VibexPpcDecideParams,
+            VibexPpcDecideResponse,
+            VibexPpcProbeParams,
+            VibexPpcProbeResponse,
+            VibexPpcProposeParams,
+            VibexPpcProposeResponse,
+            VibexPpcSnapshotParams,
+            VibexPpcSnapshotResponse,
+            VibexPpcStatusParams,
+            VibexPpcStatusResponse,
+        )
+
+        if method == "vibex/ppc/status":
+            params = validate_params(VibexPpcStatusParams, raw_params)
+            orchestrator = self._get_ppc_orchestrator(params.session_id)
+            return DispatchResult(
+                VibexPpcStatusResponse(status=orchestrator.to_dict()),
+            )
+
+        if method == "vibex/ppc/snapshot":
+            params = validate_params(VibexPpcSnapshotParams, raw_params)
+            snapshot = await self._capture_ppc_snapshot(params.session_id)
+            return DispatchResult(
+                VibexPpcSnapshotResponse(snapshot=snapshot.to_dict()),
+            )
+
+        if method == "vibex/ppc/propose":
+            params = validate_params(VibexPpcProposeParams, raw_params)
+            ops = [
+                ProposalOp(
+                    op=op.get("op", "text_patch"),
+                    path=op.get("path", ""),
+                    value=op.get("value"),
+                    old_text=op.get("old_text"),
+                    new_text=op.get("new_text"),
+                )
+                for op in params.ops
+            ]
+            proposal = Proposal(
+                id=f"prop-{params.session_id}-{len(params.ops)}",
+                component=params.component,
+                description=params.description,
+                ops=ops,
+                base_snapshot_digest=params.base_snapshot_digest,
+            )
+            gate = static_gate(proposal)
+            orchestrator = self._get_ppc_orchestrator(params.session_id)
+            if gate.passed:
+                orchestrator.add_proposal(proposal)
+            return DispatchResult(
+                VibexPpcProposeResponse(
+                    proposal_id=proposal.id,
+                    gate_passed=gate.passed,
+                    gate_errors=gate.errors,
+                    gate_warnings=gate.warnings,
+                ),
+            )
+
+        if method == "vibex/ppc/decide":
+            params = validate_params(VibexPpcDecideParams, raw_params)
+            orchestrator = self._get_ppc_orchestrator(params.session_id)
+            # Baseline is the first probe result (unchanged harness)
+            baseline = orchestrator.state.probe_results[0] if orchestrator.state.probe_results else None
+            if baseline is None:
+                return DispatchResult(
+                    VibexPpcDecideResponse(
+                        winner_proposal_id=None,
+                        reason="No probe results to decide on",
+                    ),
+                )
+            winner, reason = orchestrator.decide(baseline)
+            return DispatchResult(
+                VibexPpcDecideResponse(
+                    winner_proposal_id=winner.proposal_id if winner else None,
+                    reason=reason,
+                ),
+            )
+
+        return None
+
+    def _get_ppc_orchestrator(self, session_id: str) -> "PpcOrchestrator":
+        """Get or create the PPC orchestrator for a session."""
+        from vibe.app_server._vibex_ppc import PpcOrchestrator
+        if not hasattr(self, "_ppc_orchestrators"):
+            self._ppc_orchestrators: dict[str, PpcOrchestrator] = {}
+        if session_id not in self._ppc_orchestrators:
+            self._ppc_orchestrators[session_id] = PpcOrchestrator()
+        return self._ppc_orchestrators[session_id]
+
+    async def _capture_ppc_snapshot(self, session_id: str) -> "HarnessSnapshot":
+        """Capture an immutable harness snapshot for a session."""
+        from vibe.app_server._vibex_ppc import HarnessSnapshot
+        root = self._require_root(session_id)
+        config = root._context.config_orchestrator.config
+        prompt_text = config.get_system_prompt() if hasattr(config, "get_system_prompt") else ""
+        session_config = {
+            "system_prompt_id": getattr(config, "system_prompt_id", ""),
+            "vibex_level": getattr(config, "vibex_level", ""),
+            "model_alias": "",
+            "model_name": "",
+            "thinking": "",
+            "tool_names": [],
+            "skill_names": [],
+        }
+        return HarnessSnapshot.from_session(session_config, prompt_text)
 
     @staticmethod
     async def _dispatch_backend_callback(
