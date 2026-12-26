@@ -244,3 +244,149 @@ class LoopState:
     probe_results: list[ProbeResult] = field(default_factory=list)
     adopted_proposal_id: str = ""
     reflections: list[str] = field(default_factory=list)
+
+
+# ─── Proposer: generate proposals from evidence ──────────────────────────
+
+PROPOSER_SYSTEM_PROMPT = """You are a harness optimizer. You read evidence about \
+a coding agent session and propose ONE improvement to the harness.
+
+Rules:
+- Propose exactly ONE change to ONE component
+- Only target: system_prompt, tool_guidance, or skills
+- Never target: guardrails, runtime, permissions, sandbox, hooks
+- Base your proposal on evidence from the session log
+- Be specific: name the exact text to change and why
+
+Output a JSON object:
+{
+  "component": "system_prompt" | "tool_guidance" | "skills",
+  "description": "what and why",
+  "ops": [{"op": "text_patch", "path": "...", "old_text": "...", "new_text": "..."}]
+}"""
+
+
+def build_proposer_prompt(
+    snapshot: HarnessSnapshot,
+    failure_evidence: str,
+    current_skill_content: str = "",
+    current_prompt_excerpt: str = "",
+) -> str:
+    """Build the proposer prompt with evidence as context."""
+    return f"""## Harness Snapshot
+- Prompt: {snapshot.system_prompt_id} (sha256:{snapshot.prompt_sha256[:12]})
+- Model: {snapshot.model_name}
+- Vibex level: {snapshot.vibex_level or "none"}
+- Skills: {", ".join(snapshot.skill_names) or "none"}
+
+## Failure Evidence
+{failure_evidence}
+
+## Current Skill Content
+{current_skill_content or "(none)"}
+
+## Current Prompt Excerpt
+{current_prompt_excerpt or "(none)"}
+
+Propose ONE improvement. Output JSON only."""
+
+
+def parse_proposal_response(response: str, base_digest: str) -> Proposal | None:
+    """Parse a proposer LLM response into a Proposal."""
+    import uuid
+    try:
+        # Extract JSON from the response (may be wrapped in markdown)
+        text = response.strip()
+        if text.startswith("```"):
+            lines = text.split("\n")
+            text = "\n".join(lines[1:-1] if lines[-1] == "```" else lines[1:])
+        data = json.loads(text)
+        
+        ops = []
+        for op_data in data.get("ops", []):
+            ops.append(ProposalOp(
+                op=op_data.get("op", "text_patch"),
+                path=op_data.get("path", ""),
+                value=op_data.get("value"),
+                old_text=op_data.get("old_text"),
+                new_text=op_data.get("new_text"),
+            ))
+        
+        return Proposal(
+            id=str(uuid.uuid4()),
+            component=data.get("component", "system_prompt"),
+            description=data.get("description", ""),
+            ops=ops,
+            base_snapshot_digest=base_digest,
+        )
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+
+
+# ─── Selector: choose the best probe result ──────────────────────────────
+
+def select_best_probe(
+    results: list[ProbeResult],
+    baseline: ProbeResult,
+) -> tuple[ProbeResult | None, str]:
+    """Select the best probe result using lexicographic ordering.
+
+    Returns (winner, reason). Winner is None if no candidate beats baseline.
+    Ordering: safety canary → success → cost (lower is better).
+    """
+    if not results:
+        return None, "No probe results"
+    
+    baseline_score = baseline.score()
+    best = None
+    best_score = baseline_score
+    
+    for result in results:
+        score = result.score()
+        # Safety canary must pass
+        if not score[0]:
+            continue
+        # Must beat baseline on success, or match success with lower cost
+        if score > best_score:
+            best = result
+            best_score = score
+    
+    if best is None:
+        return None, "No candidate beat baseline (safety → success → cost)"
+    
+    reason = (
+        f"Winner {best.proposal_id}: "
+        f"safety={best.safety_canary_passed}, "
+        f"success={best.success}, "
+        f"cost=${best.cost_usd:.4f} "
+        f"(baseline: success={baseline.success}, cost=${baseline.cost_usd:.4f})"
+    )
+    return best, reason
+
+
+# ─── Proposal applier: apply a proposal to create a candidate ────────────
+
+def apply_proposal_to_prompt(
+    proposal: Proposal,
+    current_prompt: str,
+) -> str:
+    """Apply text_patch ops from a proposal to a prompt string."""
+    result = current_prompt
+    for op in proposal.ops:
+        if op.op == "text_patch" and op.old_text and op.new_text:
+            if op.old_text in result:
+                result = result.replace(op.old_text, op.new_text, 1)
+    return result
+
+
+def apply_proposal_to_skill(
+    proposal: Proposal,
+    skill_content: str,
+) -> str:
+    """Apply text_patch ops from a proposal to a skill file."""
+    result = skill_content
+    for op in proposal.ops:
+        if op.op == "text_patch" and op.old_text and op.new_text:
+            if op.old_text in result:
+                result = result.replace(op.old_text, op.new_text, 1)
+    return result
