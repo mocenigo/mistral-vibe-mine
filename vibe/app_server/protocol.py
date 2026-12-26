@@ -262,7 +262,6 @@ SERVER_METHODS: tuple[str, ...] = (
     "vibex/ppc/propose",
     "vibex/ppc/probe",
     "vibex/ppc/decide",
-    "vibex/ppc/status",
     "session/mcpApp/readResource",
     "session/move",
     "session/pendingCallback/answer",
@@ -865,18 +864,6 @@ class VibexPpcDecideResponse(ProtocolModel):
 
     winner_proposal_id: str | None = None
     reason: str
-
-
-class VibexPpcStatusParams(ProtocolModel):
-    """Get the current PPC loop status."""
-
-    session_id: str
-
-
-class VibexPpcStatusResponse(ProtocolModel):
-    """Current loop state."""
-
-    status: dict[str, Any]
 
 
 class SessionForkParams(ProtocolModel):

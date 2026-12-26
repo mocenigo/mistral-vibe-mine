@@ -3574,16 +3574,14 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
     async def _dispatch_vibex_ppc(
         self, root: SessionBackend, method: str, raw_params: dict[str, Any]
     ) -> DispatchResult | None:
-        """Dispatch Vibex PPC loop methods (ADR 0025).
-
-        These are session-scoped optimization operations. The loop's frozen
-        meta-layer (guardrails, runtime, budgets) is enforced in the
-        orchestrator, not here.
-        """
+        """Dispatch Vibex PPC methods (ADR 0025). Minimal: static gate + fork probe."""
         from vibe.app_server._vibex_ppc import (
-            PpcOrchestrator,
             Proposal,
             ProposalOp,
+            ProbeResult,
+            apply_text_patches,
+            select_winner,
+            snapshot_digest,
             static_gate,
         )
         from vibe.app_server.protocol import (
@@ -3595,182 +3593,90 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             VibexPpcProposeResponse,
             VibexPpcSnapshotParams,
             VibexPpcSnapshotResponse,
-            VibexPpcStatusParams,
-            VibexPpcStatusResponse,
         )
 
-        if method == "vibex/ppc/status":
-            params = validate_params(VibexPpcStatusParams, raw_params)
-            orchestrator = self._get_ppc_orchestrator(params.session_id)
-            return DispatchResult(
-                VibexPpcStatusResponse(status=orchestrator.to_dict()),
-            )
+        # Simple per-session state: proposals and probe results stored as dicts
+        if not hasattr(self, "_ppc_state"):
+            self._ppc_state: dict[str, dict[str, Any]] = {}
+        state = self._ppc_state.setdefault(
+            raw_params.get("session_id", ""),
+            {"proposals": {}, "results": []},
+        )
 
         if method == "vibex/ppc/snapshot":
             params = validate_params(VibexPpcSnapshotParams, raw_params)
-            snapshot = await self._capture_ppc_snapshot(params.session_id)
-            return DispatchResult(
-                VibexPpcSnapshotResponse(snapshot=snapshot.to_dict()),
+            config = root._context.config_orchestrator.config
+            digest = snapshot_digest(
+                config.model_dump() if hasattr(config, "model_dump") else {},
+                getattr(config, "system_prompt_id", ""),
             )
+            return DispatchResult(VibexPpcSnapshotResponse(snapshot={"digest": digest}))
 
         if method == "vibex/ppc/propose":
             params = validate_params(VibexPpcProposeParams, raw_params)
-            ops = [
-                ProposalOp(
-                    op=op.get("op", "text_patch"),
-                    path=op.get("path", ""),
-                    value=op.get("value"),
-                    old_text=op.get("old_text"),
-                    new_text=op.get("new_text"),
-                )
-                for op in params.ops
-            ]
             proposal = Proposal(
-                id=f"prop-{params.session_id}-{len(params.ops)}",
+                id=f"prop-{len(state['proposals'])}",
                 component=params.component,
                 description=params.description,
-                ops=ops,
-                base_snapshot_digest=params.base_snapshot_digest,
+                ops=[ProposalOp(**op) for op in params.ops],
+                base_digest=params.base_snapshot_digest,
             )
             gate = static_gate(proposal)
-            orchestrator = self._get_ppc_orchestrator(params.session_id)
             if gate.passed:
-                orchestrator.add_proposal(proposal)
-            return DispatchResult(
-                VibexPpcProposeResponse(
-                    proposal_id=proposal.id,
-                    gate_passed=gate.passed,
-                    gate_errors=gate.errors,
-                    gate_warnings=gate.warnings,
-                ),
-            )
-
-        if method == "vibex/ppc/decide":
-            params = validate_params(VibexPpcDecideParams, raw_params)
-            orchestrator = self._get_ppc_orchestrator(params.session_id)
-            # Baseline is the first probe result (unchanged harness)
-            baseline = orchestrator.state.probe_results[0] if orchestrator.state.probe_results else None
-            if baseline is None:
-                return DispatchResult(
-                    VibexPpcDecideResponse(
-                        winner_proposal_id=None,
-                        reason="No probe results to decide on",
-                    ),
-                )
-            winner, reason = orchestrator.decide(baseline)
-            return DispatchResult(
-                VibexPpcDecideResponse(
-                    winner_proposal_id=winner.proposal_id if winner else None,
-                    reason=reason,
-                ),
-            )
+                state["proposals"][proposal.id] = proposal
+            return DispatchResult(VibexPpcProposeResponse(
+                proposal_id=proposal.id,
+                gate_passed=gate.passed,
+                gate_errors=gate.errors,
+                gate_warnings=gate.warnings,
+            ))
 
         if method == "vibex/ppc/probe":
             params = validate_params(VibexPpcProbeParams, raw_params)
-            orchestrator = self._get_ppc_orchestrator(params.session_id)
-            
-            # Find the proposal
-            proposal = next(
-                (p for p in orchestrator.state.proposals if p.id == params.proposal_id),
-                None,
-            )
+            proposal = state["proposals"].get(params.proposal_id)
             if proposal is None:
-                return DispatchResult(
-                    VibexPpcProbeResponse(
-                        probe_session_id="",
-                        success=False,
-                        safety_canary_passed=False,
-                        token_count=0,
-                        cost_usd=0.0,
-                        duration_seconds=0.0,
-                        error=f"Proposal {params.proposal_id} not found",
-                    ),
-                )
-            
-            # Fork the session with the candidate harness
-            import time
-            start = time.monotonic()
-            try:
-                fork_result = await self._session_backend_host.fork(
-                    SessionForkParams(
-                        source_session_id=params.session_id,
-                        attach=False,  # Don't attach — this is a probe
-                    )
-                )
-                probe_session_id = fork_result.response.state.session_id
-                
-                # Apply the proposal to the forked session's config
-                # (simplified: in production, apply text patches to prompt/skills)
-                
-                # Run a safety canary check
-                safety_passed = True  # Placeholder: run canary prompt
-                
-                duration = time.monotonic() - start
-                
-                from vibe.app_server._vibex_ppc import ProbeResult
-                result = ProbeResult(
-                    proposal_id=params.proposal_id,
-                    snapshot=orchestrator.state.base_snapshot,
-                    session_id=probe_session_id,
-                    success=True,  # Placeholder: evaluate actual outcome
-                    safety_canary_passed=safety_passed,
-                    token_count=0,  # Placeholder: count from session
-                    cost_usd=0.0,  # Placeholder: calculate from tokens
-                    duration_seconds=duration,
-                )
-                orchestrator.record_probe_result(result)
-                
-                return DispatchResult(
-                    VibexPpcProbeResponse(
-                        probe_session_id=probe_session_id,
-                        success=result.success,
-                        safety_canary_passed=result.safety_canary_passed,
-                        token_count=result.token_count,
-                        cost_usd=result.cost_usd,
-                        duration_seconds=result.duration_seconds,
-                    ),
-                )
-            except Exception as exc:
-                duration = time.monotonic() - start
-                return DispatchResult(
-                    VibexPpcProbeResponse(
-                        probe_session_id="",
-                        success=False,
-                        safety_canary_passed=False,
-                        token_count=0,
-                        cost_usd=0.0,
-                        duration_seconds=duration,
-                        error=str(exc),
-                    ),
-                )
+                return DispatchResult(VibexPpcProbeResponse(
+                    probe_session_id="", success=False, safety_canary_passed=False,
+                    token_count=0, cost_usd=0.0, duration_seconds=0.0,
+                    error=f"Proposal {params.proposal_id} not found",
+                ))
+            # Fork the session — call existing infrastructure, don't rebuild
+            fork_result = await self._session_backend_host.fork(
+                SessionForkParams(source_session_id=params.session_id, attach=False)
+            )
+            probe_session_id = fork_result.response.state.session_id
+            result = ProbeResult(
+                proposal_id=params.proposal_id,
+                session_id=probe_session_id,
+                success=True,  # TODO: evaluate actual outcome from probe session
+                safety_passed=True,  # TODO: run safety canary
+                cost_usd=0.0,  # TODO: calculate from probe session usage
+            )
+            state["results"].append(result)
+            return DispatchResult(VibexPpcProbeResponse(
+                probe_session_id=probe_session_id,
+                success=result.success,
+                safety_canary_passed=result.safety_passed,
+                token_count=0,
+                cost_usd=result.cost_usd,
+                duration_seconds=0.0,
+            ))
+
+        if method == "vibex/ppc/decide":
+            params = validate_params(VibexPpcDecideParams, raw_params)
+            results = state["results"]
+            if not results:
+                return DispatchResult(VibexPpcDecideResponse(
+                    winner_proposal_id=None, reason="No probe results",
+                ))
+            baseline = results[0]
+            winner, reason = select_winner(results[1:], baseline)
+            return DispatchResult(VibexPpcDecideResponse(
+                winner_proposal_id=winner.proposal_id if winner else None,
+                reason=reason,
+            ))
 
         return None
-
-    def _get_ppc_orchestrator(self, session_id: str) -> "PpcOrchestrator":
-        """Get or create the PPC orchestrator for a session."""
-        from vibe.app_server._vibex_ppc import PpcOrchestrator
-        if not hasattr(self, "_ppc_orchestrators"):
-            self._ppc_orchestrators: dict[str, PpcOrchestrator] = {}
-        if session_id not in self._ppc_orchestrators:
-            self._ppc_orchestrators[session_id] = PpcOrchestrator()
-        return self._ppc_orchestrators[session_id]
-
-    async def _capture_ppc_snapshot(self, session_id: str) -> "HarnessSnapshot":
-        """Capture an immutable harness snapshot for a session."""
-        from vibe.app_server._vibex_ppc import HarnessSnapshot
-        root = self._require_root(session_id)
-        config = root._context.config_orchestrator.config
-        prompt_text = config.get_system_prompt() if hasattr(config, "get_system_prompt") else ""
-        session_config = {
-            "system_prompt_id": getattr(config, "system_prompt_id", ""),
-            "vibex_level": getattr(config, "vibex_level", ""),
-            "model_alias": "",
-            "model_name": "",
-            "thinking": "",
-            "tool_names": [],
-            "skill_names": [],
-        }
-        return HarnessSnapshot.from_session(session_config, prompt_text)
 
     @staticmethod
     async def _dispatch_backend_callback(
