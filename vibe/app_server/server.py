@@ -4164,21 +4164,31 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         return source
 
     async def _h2_run(self, root: SessionBackend, vibe_home: Path, params: Any) -> Any:
-        """Run the optimization loop: propose → probe → judge.
+        """Run the optimization loop: propose → probe → judge → select.
 
-        Phase 2 implementation. Spawns headless probe processes with
-        candidate harnesses, runs real turns, scores with LLM judge.
+        Uses headless vibex calls for proposer and judge (pi-harness2 model).
+        Probe spawns vibex -p with candidate harness via VIBE_HARNESS_DIR.
         """
         from vibe.app_server._h2 import (
             H2Result,
             HarnessSnapshot,
+            JUDGE_SYSTEM_PROMPT,
+            PROPOSER_SYSTEM_PROMPT,
+            build_judge_prompt,
+            build_proposer_prompt,
+            call_headless_llm,
             harness_dir,
+            parse_judge_response,
+            parse_proposer_response,
+            render_trajectory,
             runs_dir,
+            run_probe,
+            validate_harness_files,
             _ledger_append,
         )
         import uuid
         import json as _json
-        from datetime import datetime, timezone
+        import shutil
 
         hd = harness_dir(vibe_home)
         if not hd.exists():
@@ -4194,32 +4204,156 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             "base_digest": base_snapshot.digest,
         })
 
-        # Phase 2 is intentionally minimal: the probe runner and LLM judge
-        # require spawning headless app server processes with sandboxing.
-        # This is a significant subsystem. For now, record the run request
-        # and return an honest "not yet implemented" status.
-        #
-        # The full implementation needs:
-        # 1. Proposer: headless LLM call returning {"edits": {"<path>": "<content>"}}
-        # 2. Probe runner: mkdtemp → stage files → spawn app server → run turn → collect JSONL
-        # 3. LLM judge: read trajectory → score → {verdict, score, evidence}
-        # 4. Cost meter: sum usage.cost from JSONL events
-        # 5. Sandbox: bubblewrap/seatbelt wrapper around probe process
-       
+        # Save base snapshot
+        base_dir = run_dir / "base"
+        base_dir.mkdir(exist_ok=True)
+        for relpath, content in base_snapshot.files.items():
+            dest = base_dir / relpath
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+
+        # ─── Step 1: Propose candidates via headless LLM ───────────────
+        proposer_user_prompt = build_proposer_prompt(
+            base_snapshot.files, params.task, params.max_candidates,
+        )
+        proposer_response = await call_headless_llm(
+            proposer_user_prompt,
+            system_prompt=PROPOSER_SYSTEM_PROMPT,
+            vibe_home=vibe_home,
+        )
+        candidate_edits_list = parse_proposer_response(proposer_response)
+
         _ledger_append(vibe_home, {
-            "op": "run_incomplete", "run_id": run_id,
-            "reason": "probe runner and LLM judge not yet implemented",
+            "op": "propose_complete", "run_id": run_id,
+            "candidates_count": len(candidate_edits_list),
+        })
+
+        if not candidate_edits_list:
+            return H2Result(
+                ok=False,
+                message="Proposer returned no valid candidates. Check model configuration and API keys.",
+                data={"run_id": run_id},
+            )
+
+        # ─── Step 2: Probe each candidate ───────────────────────────────
+        candidates: list[dict[str, Any]] = []
+        total_cost = 0.0
+
+        for i, edits in enumerate(candidate_edits_list):
+            candidate_id = f"c{i}"
+            candidate_files = dict(base_snapshot.files)
+            for path, content in edits.items():
+                if content == "":
+                    candidate_files.pop(path, None)
+                else:
+                    candidate_files[path] = content
+
+            errors = validate_harness_files(candidate_files)
+            if errors:
+                candidates.append({
+                    "id": candidate_id, "verdict": "unavailable", "score": 0.0,
+                    "error": f"Validation: {'; '.join(errors)}",
+                })
+                continue
+
+            # Save candidate files
+            cand_dir = run_dir / candidate_id
+            cand_dir.mkdir(exist_ok=True)
+            for relpath, content in candidate_files.items():
+                dest = cand_dir / relpath
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+
+            _ledger_append(vibe_home, {
+                "op": "probe_start", "run_id": run_id, "candidate_id": candidate_id,
+            })
+
+            probe_result = await run_probe(
+                vibe_home, candidate_files, params.task, candidate_id, run_dir,
+            )
+            total_cost += probe_result.cost_usd
+
+            # ─── Step 3: Judge via headless LLM ─────────────────────────
+            verdict = "unavailable"
+            score = 0.0
+            evidence: list[str] = []
+
+            if probe_result.trajectory_path:
+                from pathlib import Path as _Path
+                traj_path = _Path(probe_result.trajectory_path)
+                if traj_path.exists():
+                    trajectory = render_trajectory(traj_path)
+                    if not trajectory or trajectory == "[NO TRAJECTORY]":
+                        trajectory = traj_path.read_text(encoding="utf-8", errors="replace")[:50_000]
+
+                    judge_user_prompt = build_judge_prompt(params.task, trajectory)
+                    judge_response = await call_headless_llm(
+                        judge_user_prompt,
+                        system_prompt=JUDGE_SYSTEM_PROMPT,
+                        vibe_home=vibe_home,
+                        max_price_usd=0.10,
+                    )
+                    parsed = parse_judge_response(judge_response)
+                    verdict = parsed.get("verdict", "unavailable")
+                    score = parsed.get("score", 0.0)
+                    evidence = parsed.get("evidence", [])
+
+            _ledger_append(vibe_home, {
+                "op": "probe_complete", "run_id": run_id, "candidate_id": candidate_id,
+                "verdict": verdict, "score": score,
+                "cost_usd": probe_result.cost_usd,
+            })
+
+            candidates.append({
+                "id": candidate_id,
+                "verdict": verdict,
+                "score": score,
+                "cost_usd": probe_result.cost_usd,
+                "duration_seconds": probe_result.duration_seconds,
+                "evidence": evidence,
+                "error": probe_result.error,
+            })
+
+        # ─── Step 4: Select winner ──────────────────────────────────────
+        scored = [c for c in candidates if c.get("verdict") in ("pass", "partial")]
+        scored.sort(key=lambda c: c.get("score", 0.0), reverse=True)
+        winner = scored[0]["id"] if scored else ""
+
+        # Copy winner to final/
+        if winner:
+            winner_dir = run_dir / winner
+            final_dir = run_dir / "final"
+            if winner_dir.is_dir():
+                if final_dir.exists():
+                    shutil.rmtree(final_dir)
+                shutil.copytree(winner_dir, final_dir)
+
+        # Write stages.json
+        stages_file = run_dir / "stages.json"
+        stages_file.write_text(_json.dumps({
+            "run_id": run_id,
+            "task": params.task,
+            "base_digest": base_snapshot.digest,
+            "candidates": candidates,
+            "winner": winner,
+            "total_cost_usd": round(total_cost, 6),
+        }, indent=2), encoding="utf-8")
+
+        _ledger_append(vibe_home, {
+            "op": "run_complete", "run_id": run_id,
+            "winner": winner, "total_cost_usd": round(total_cost, 6),
+            "candidates_count": len(candidates),
         })
 
         return H2Result(
-            ok=False,
-            message=(
-                f"Run {run_id} recorded but probe runner not yet implemented. "
-                "Phase 2 requires: proposer (headless LLM call), probe runner "
-                "(sandboxed subprocess), LLM judge (trajectory scoring), and "
-                "cost meter. See ADR 0026 for the full design."
-            ),
-            data={"run_id": run_id},
+            ok=True,
+            message=f"Run {run_id}: {len(candidates)} candidates, winner={winner or 'none'}, cost=${total_cost:.4f}",
+            data={
+                "run_id": run_id,
+                "candidates": candidates,
+                "winner": winner,
+                "total_cost_usd": round(total_cost, 6),
+            },
         )
 
     async def _h2_adopt(self, vibe_home: Path, run_id: str) -> Any:

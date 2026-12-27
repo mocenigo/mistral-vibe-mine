@@ -105,6 +105,18 @@ def load_prompt(
 
 def load_system_prompt(prompt_id: str) -> str:
     _validate_prompt_id(prompt_id, "system_prompt_id")
+
+    # VIBE_HARNESS_DIR override: when set (by H2 probe runner), read the
+    # system prompt from the candidate harness directory instead of builtins.
+    # This is how probe processes test candidate harnesses without touching
+    # the live config.
+    import os
+    harness_dir = os.environ.get("VIBE_HARNESS_DIR", "")
+    if harness_dir:
+        candidate = Path(harness_dir) / "systemprompt.md"
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+
     builtins: dict[str, Path] = {p.name.lower(): p.path for p in SystemPrompt}
     # Experiment variants may reference bundled .md files not in the enum.
     fallback = (PROMPTS_DIR / prompt_id).with_suffix(".md")

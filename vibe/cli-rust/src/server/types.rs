@@ -105,6 +105,16 @@ pub mod method {
     pub const CONFIG_WRITE: &str = "config/write";
     /// Persist a saved model/thinking pick; a running turn parks it instead of refusing it.
     pub const CONFIG_MODEL_WRITE: &str = "config/model/write";
+    /// H2 file-based harness management (ADR 0026).
+    pub const H2_INIT: &str = "h2/init";
+    pub const H2_STATUS: &str = "h2/status";
+    pub const H2_SAVE: &str = "h2/save";
+    pub const H2_LOAD: &str = "h2/load";
+    pub const H2_RESET: &str = "h2/reset";
+    pub const H2_LIST: &str = "h2/list";
+    pub const H2_RUN: &str = "h2/run";
+    pub const H2_ADOPT: &str = "h2/adopt";
+    pub const H2_REPORT: &str = "h2/report";
     /// Re-read config and runtime after a change.
     pub const CONFIG_RELOAD: &str = "config/reload";
     /// Read the proxy variables `/proxy-setup` edits.

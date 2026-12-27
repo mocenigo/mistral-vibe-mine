@@ -669,3 +669,136 @@ async def run_probe(
         )
     finally:
         shutil.rmtree(ws, ignore_errors=True)
+
+
+# ─── Headless LLM Calls (proposer + judge via vibex -p) ─────────────────
+
+async def call_headless_llm(
+    prompt: str,
+    *,
+    system_prompt: str = "",
+    max_price_usd: float = 0.25,
+    time_limit_seconds: float = 60.0,
+    vibe_bin: str = "vibex",
+    vibe_home: Path | None = None,
+) -> str:
+    """Make a one-shot LLM call via headless vibex.
+
+    Returns the raw text output. Used for proposer and judge calls.
+    """
+    import asyncio
+    import os
+    import tempfile
+
+    ws = Path(tempfile.mkdtemp(prefix="h2-llm-"))
+    try:
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": os.environ.get("HOME", ""),
+        }
+        if vibe_home:
+            env["VIBE_HOME"] = str(vibe_home)
+        env["VIBEX_MODE"] = "1"
+        # Allowlist API keys
+        for key in os.environ:
+            if any(suffix in key.upper() for suffix in ("_API_KEY", "_TOKEN", "_SECRET")):
+                env[key] = os.environ[key]
+
+        # Build the full prompt
+        full_prompt = prompt
+        if system_prompt:
+            full_prompt = f"{system_prompt}\n\n{prompt}"
+
+        cmd = [
+            vibe_bin,
+            "-p", full_prompt,
+            "--output", "text",
+            "--max-price", str(max_price_usd),
+            "--time-limit", str(time_limit_seconds),
+            "--max-turns", "1",
+        ]
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(ws),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=time_limit_seconds + 15
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return ""
+
+        return stdout.decode("utf-8", errors="replace")
+
+    except Exception:
+        return ""
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+PROPOSER_SYSTEM_PROMPT = """You are a harness optimizer. You propose improvements to AI agent harness files.
+
+Return ONLY a JSON array of candidate edit sets. Each edit set maps file paths
+to their full new content. Use "" (empty string) to delete a file.
+
+Editable files: systemprompt.md, tool_guidance.md, skills/<name>/SKILL.md
+NEVER edit: guardrails.md (frozen)
+
+Example output:
+[
+  {"systemprompt.md": "You are an expert coding assistant..."},
+  {"systemprompt.md": "Alternative prompt...", "tool_guidance.md": "Use tools wisely..."}
+]"""
+
+
+def build_proposer_prompt(
+    current_files: dict[str, str], task: str, max_candidates: int = 3
+) -> str:
+    """Build the user message for the proposer call."""
+    files_text = "\n".join(
+        f"--- {path} ---\n{content[:3000]}"
+        for path, content in current_files.items()
+    )
+    return f"""## Current Harness Files
+{files_text}
+
+## Task the Agent Needs to Complete
+{task}
+
+## Your Job
+Propose {max_candidates} alternative harness configurations that would help an
+agent complete this task better. Return a JSON array of edit sets."""
+
+
+def parse_proposer_response(response_text: str) -> list[dict[str, str]]:
+    """Parse the proposer's JSON array response."""
+    import re
+    json_match = re.search(r"\[.*\]", response_text, re.DOTALL)
+    if not json_match:
+        return []
+    try:
+        data = json.loads(json_match.group())
+        if not isinstance(data, list):
+            return []
+        result = []
+        for item in data:
+            if isinstance(item, dict):
+                # Validate: only string values, only allowed paths
+                edits = {}
+                for k, v in item.items():
+                    if isinstance(k, str) and isinstance(v, str):
+                        err = validate_harness_path(k)
+                        if err is None:
+                            edits[k] = v
+                if edits:
+                    result.append(edits)
+        return result
+    except (json.JSONDecodeError, TypeError):
+        return []

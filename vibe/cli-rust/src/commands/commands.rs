@@ -142,6 +142,7 @@ const COMMANDS: &[Command] = &[
     cmd(&["/data-retention"], "Show data retention information", true),
     cmd(&["/release-notes", "/whatsnew"], "Browse the release notes of every Vibe version", true),
     cmd(&["/theme"], "Select theme", true).after_jobs(),
+    cmd(&["/h2"], "Harness optimization: init|status|save|load|reset|list|run|adopt|report", true).args("<subcommand> [args]"),
 ];
 
 const PASTE_IMAGE: Command = cmd(
