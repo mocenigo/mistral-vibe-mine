@@ -56,7 +56,13 @@ _INVOCATION_BIN_ENV = "VIBE_INVOCATION_BIN"
 
 
 def main() -> None:
-    exec_rust_cli(sys.argv[1:])
+    # Detect vibex invocation and set VIBEX_MODE so the app server loads
+    # config_vibex.toml as an overlay above config.toml.
+    invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
+    extra_env: dict[str, str] = {}
+    if "vibex" in invocation:
+        extra_env["VIBEX_MODE"] = "1"
+    exec_rust_cli(sys.argv[1:], extra_env=extra_env)
 
 
 def exec_rust_cli(

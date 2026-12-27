@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -25,6 +26,7 @@ from vibe.core.config.layers.model_catalog import ModelCatalogLayer
 from vibe.core.config.layers.overrides import OverridesLayer
 from vibe.core.config.layers.project import ProjectConfigLayer
 from vibe.core.config.layers.user import SuppliedUserConfigLayer, UserConfigLayer
+from vibe.core.config.layers.vibex import VibexConfigLayer
 from vibe.core.config.orchestrator import ConfigOrchestrator
 from vibe.core.config.vibe_schema import VibeConfigSchema
 from vibe.utils.http import configure_ssl_context
@@ -64,10 +66,21 @@ async def build_default_orchestrator(
         if isinstance(user_layer, UserConfigLayer)
         else None
     )
+    # Vibex overlay: config_vibex.toml sits above config.toml, only when
+    # VIBEX_MODE=1 is set by the vibex launcher. Original vibe never sees it.
+    vibex_layer = (
+        VibexConfigLayer(path=manager.user_vibex_config_file)
+        if os.environ.get("VIBEX_MODE") == "1"
+        else None
+    )
     project_layer = project_config_layer(manager)
     override_layer = OverridesLayer(data=data or {})
 
     def default_layer_resolver() -> ConfigLayer[RawConfig]:
+        # Vibex config wins by default when active: vibex-specific keys
+        # (vibex_level, prompt ids) belong in config_vibex.toml.
+        if vibex_layer is not None:
+            return vibex_layer
         # User config wins by default: a project config discovered by walking up
         # parents is rarely the scope the user meant in a monorepo.
         if user_layer is not None:
@@ -84,6 +97,7 @@ async def build_default_orchestrator(
         # Read-only split-out user config; config.toml above it refines it.
         *([fragments_layer] if fragments_layer is not None else []),
         *([user_layer] if user_layer is not None else []),
+        *([vibex_layer] if vibex_layer is not None else []),
         *([project_layer] if project_layer is not None else []),
         # A client's own ``VIBE_*`` variables on a shared server, except the
         # process-wide ones (TLS, log level); else the process's.

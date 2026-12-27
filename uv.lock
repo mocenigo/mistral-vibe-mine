@@ -1028,8 +1028,8 @@ wheels = [
 ]
 
 [[package]]
-name = "mistral-vibe"
-version = "3.2.9"
+name = "mistral-vibex"
+version = "3.2.9+vibex.1"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },

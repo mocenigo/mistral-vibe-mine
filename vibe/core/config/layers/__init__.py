@@ -10,6 +10,7 @@ from vibe.core.config.layers.model_catalog import ModelCatalogLayer
 from vibe.core.config.layers.overrides import OverridesLayer
 from vibe.core.config.layers.project import ProjectConfigLayer
 from vibe.core.config.layers.user import SuppliedUserConfigLayer, UserConfigLayer
+from vibe.core.config.layers.vibex import VibexConfigLayer
 
 __all__ = [
     "AgentProfileLayer",
@@ -23,4 +24,5 @@ __all__ = [
     "ProjectConfigLayer",
     "SuppliedUserConfigLayer",
     "UserConfigLayer",
+    "VibexConfigLayer",
 ]
