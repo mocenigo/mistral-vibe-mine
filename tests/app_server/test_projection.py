@@ -493,10 +493,12 @@ def test_config_view_offers_the_thinking_levels_the_model_accepts() -> None:
         build_test_vibe_config(models=models, active_model="glm")
     )
 
-    assert config.active_model.thinking_levels == ["low", "high", "max"]
+    from vibe.config_values import VIBEX_LEVELS
+    vibex = list(VIBEX_LEVELS)
+    assert config.active_model.thinking_levels == ["low", "high", "max", *vibex]
     assert {model.alias: model.thinking_levels for model in config.models} == {
-        "glm": ["low", "high", "max"],
-        "alpha": ["off", "low", "medium", "high", "max"],
+        "glm": ["low", "high", "max", *vibex],
+        "alpha": ["off", "low", "medium", "high", "max", *vibex],
     }
 
 
@@ -569,7 +571,8 @@ def test_config_view_reports_a_listed_default_when_the_facts_do_not_compile(
     )
 
     assert config.active_model.thinking == "high"
-    assert config.active_model.thinking_levels == ["low", "medium", "high"]
+    from vibe.config_values import VIBEX_LEVELS
+    assert config.active_model.thinking_levels == ["low", "medium", "high", *VIBEX_LEVELS]
 
 
 def test_config_view_default_alias_never_follows_the_active_model() -> None:

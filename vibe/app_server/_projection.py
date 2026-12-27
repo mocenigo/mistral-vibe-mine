@@ -262,11 +262,15 @@ def _route_facts(
         from vibe.config_values import VIBEX_LEVELS
         levels.extend([v for v in VIBEX_LEVELS if v not in levels])
         return _RouteFacts(model.auto_compact_threshold, thinking, levels)
-    # facts.thinking_levels already includes VIBEX_LEVELS via offered_thinking_levels()
+    # Add VIBEX_LEVELS at the projection layer (picker display only).
+    # They are NOT in route facts sent to the model provider.
+    from vibe.config_values import VIBEX_LEVELS
+    picker_levels = list(facts.thinking_levels)
+    picker_levels.extend([v for v in VIBEX_LEVELS if v not in picker_levels])
     return _RouteFacts(
         facts.compaction_threshold,
         facts.thinking,
-        list(facts.thinking_levels),
+        picker_levels,
         facts.threshold_warning,
     )
 

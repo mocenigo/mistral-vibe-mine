@@ -719,10 +719,9 @@ def offered_thinking_levels(
     set for a model nobody describes, plus the level the config sets when it is
     not among them: the provider, not Vibe, says whether the model takes it.
 
-    Vibex mode levels are appended after the standard levels. They are mode
-    selectors (system prompt + features), not reasoning efforts sent to the
-    provider. Persistence works independently of thinking level — no pre-set
-    base level required.
+    Note: VIBEX_LEVELS are NOT added here. This function feeds route facts
+    sent to the model provider. Vibex levels are picker-only and are added
+    at the projection layer (_projection.py).
     """
     if _lists_thinking_levels(model) or support is None:
         offered: tuple[ThinkingLevel, ...] = tuple(model.thinking_levels)
@@ -732,9 +731,6 @@ def offered_thinking_levels(
         offered = support.levels
     if model.thinking_is_set and model.thinking not in offered:
         offered = _with_level(offered, model.thinking)
-    from vibe.config_values import VIBEX_LEVELS
-    # Append Vibex levels, deduplicating in case they're already present
-    offered = (*offered, *[v for v in VIBEX_LEVELS if v not in offered])
     return offered
 
 
