@@ -3619,11 +3619,22 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         if method == "vibex/ppc/propose":
             params = validate_params(VibexPpcProposeParams, raw_params)
+            # Convert wire-format (camelCase) ops to ProposalOp (snake_case)
+            ops = [
+                ProposalOp(
+                    op=op.get("op", "text_patch"),
+                    path=op.get("path", ""),
+                    value=op.get("value"),
+                    old_text=op.get("oldText") or op.get("old_text"),
+                    new_text=op.get("newText") or op.get("new_text"),
+                )
+                for op in params.ops
+            ]
             proposal = Proposal(
                 id=f"prop-{len(state['proposals'])}",
                 component=params.component,
                 description=params.description,
-                ops=[ProposalOp(**op) for op in params.ops],
+                ops=ops,
                 base_digest=params.base_snapshot_digest,
             )
             gate = static_gate(proposal)
