@@ -10400,6 +10400,83 @@ async def test_unified_config_write_mid_turn_defers_until_the_next_turn(
 
 
 @pytest.mark.asyncio
+async def test_a_pick_that_switches_models_and_sets_a_persistence_level_does_both(
+    monkeypatch: pytest.MonkeyPatch, process_services: ProcessServices, tmp_path: Path
+) -> None:
+    """*Prepare*: A live Unified adapter in vibex mode, a model active that is
+    not the picked one.
+    *Do*: Pick a different model together with a persistence level and
+    its effort.
+    *Assert*: The model switches and the level applies to the new model —
+    the pick must not drop the switch to retune the current one.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from vibe.app_server._runtime import HarnessProcess
+    from vibe.app_server._unified_harness_backend_adapter import (
+        UnifiedHarnessBackendAdapter,
+        UnifiedSessionSettings,
+    )
+    from vibe.app_server.protocol import ModelConfigWriteParams
+
+    # Prepare
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    process = HarnessProcess(services=process_services)
+    context = await process.build_unified_session_context(
+        SessionOptions(cwd=str(tmp_path))
+    )
+    active_model = context.config_orchestrator.config.get_active_model()
+    picked = next(
+        alias
+        for alias in context.config_orchestrator.config.models
+        if alias != active_model.alias
+    )
+    session = _RecordingSession()
+    adapter = UnifiedHarnessBackendAdapter(
+        cast(Any, session),
+        context,
+        context.derive(UnifiedSessionSettings()),
+        runtime_host=LOCAL_RUNTIME,
+        session_hosts=NO_SESSION_HOSTS,
+    )
+
+    # Do
+    result = await adapter.write_model_config(
+        ModelConfigWriteParams(
+            session_id=_RecordingSession.session_id,
+            model_alias=picked,
+            reasoning_effort="persistent",
+            persistence_level_effort="max",
+        )
+    )
+
+    # Assert: the model switched, and the level applied to the new model.
+    assert result.response.failures == []
+    config = context.config_orchestrator.config
+    assert config.get_active_model().alias == picked
+    assert config.persistence_level == "persistent"
+    assert config.system_prompt_id == "cli_autonomous"
+    # The effort is the requested one, clamped to the levels the picked model
+    # accepts — and it lands on the picked model, not the previous one.
+    from vibe.config_values import (
+        PERSISTENCE_LEVEL_DEFAULT_EFFORTS,
+        persistence_effort_for,
+    )
+
+    picked_model = config.models[picked]
+    expected = persistence_effort_for(
+        "persistent",
+        "max",
+        "",
+        list(picked_model.thinking_levels),
+        picked_model.thinking,
+    )
+    assert picked_model.thinking == expected
+    assert config.persistent_effort == (
+        "" if expected == PERSISTENCE_LEVEL_DEFAULT_EFFORTS["persistent"] else expected
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("queued", "paused", "editing", "pins"),
     [
