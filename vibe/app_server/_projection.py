@@ -253,7 +253,7 @@ def _route_facts(
     from vibe.config_values import VIBEX_LEVELS, is_vibex_level
 
     # When a vibex persistence level is active, the status line shows the
-    # vibex level (e.g. "persistent-ppc") instead of the dynamic effort level.
+    # vibex level (e.g. "persistent") instead of the dynamic effort level.
     # The effort sent to the model provider is unchanged — this is display-only.
     vibex_display = config.vibex_level if is_vibex_level(config.vibex_level) else None
 

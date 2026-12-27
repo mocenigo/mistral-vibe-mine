@@ -1269,7 +1269,6 @@ from vibe.core.config.models import ModelConfig, standard_thinking_level
 from vibe.config_values import (
     VIBEX_LEVEL_FREEHAND,
     VIBEX_LEVEL_PERSISTENT,
-    VIBEX_LEVEL_PPC,
     is_vibex_level,
 )
 from vibe.core.config.orchestrator import ConfigOrchestrator, ConfigPatchValidationError
@@ -17888,15 +17887,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
     ) -> SessionBackendResult[ConfigWriteResponse]:
         """Handle a Vibex mode level selection.
 
-        Persistence dynamically manages the thinking effort level — when a
-        Vibex level is active, the effort is set by the persistence process,
-        not pre-set by the user. This is why Vibex levels appear in the same
-        picker as effort levels: they are dynamically coupled.
+        Vibex levels are prompt variations, not effort levels. They appear
+        in the thinking picker alongside standard effort levels.
+        PPC (harness optimization) is NOT a thinking level — it has its own
+        /h2:* slash commands per ADR 0026.
 
-        Tiers:
+        Levels:
         - ``persistent``: cli_autonomous prompt, effort=high
-        - ``persistent-ppc``: cli_autonomous prompt + PPC loop, effort=high
-        - ``persistent-ppc-freehand``: cli_freehand prompt + PPC loop, effort=medium
+        - ``persistent-freehand``: cli_freehand prompt, effort=medium
         """
         level = params.reasoning_effort
         if level is None:
@@ -17904,11 +17902,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 ProtocolErrorCode.INVALID_PARAMS, "Vibex level is required"
             )
 
-        # Vibex level → (prompt_id, dynamic_effort)
-        # The persistence process decides the effort dynamically.
         level_map: dict[str, tuple[str, str]] = {
             VIBEX_LEVEL_PERSISTENT: ("cli_autonomous", "high"),
-            VIBEX_LEVEL_PPC: ("cli_autonomous", "high"),
             VIBEX_LEVEL_FREEHAND: ("cli_freehand", "medium"),
         }
         mapping = level_map.get(level)

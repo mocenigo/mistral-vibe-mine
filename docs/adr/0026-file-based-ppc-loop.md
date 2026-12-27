@@ -9,6 +9,17 @@ independent code reviews confirmed it was fundamentally unsafe (fabricated
 probe results, bypassable static gate, probe mutates live config, no real
 human approval, text_patch never applied).
 
+### Separation of Concerns
+
+**Thinking picker** (in `/model` screen) — prompt variations only:
+- `low`, `medium`, `high`, `max` — standard effort levels (unchanged)
+- `persistent` — `cli_autonomous` prompt (todo curation + autonomy instructions)
+- `persistent-freehand` — `cli_freehand` compact prompt
+
+**PPC loop** — entirely separate, accessed via `/h2:*` slash commands.
+Not in the thinking picker. Not tied to any thinking level. The user runs
+`/h2:run <task>` explicitly when they want harness optimization.
+
 ### Core Principles
 
 1. **File tree as unit of change.** The harness is a directory of files

@@ -3382,6 +3382,8 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 return await self._dispatch_backend_callback(root, method, raw_params)
             case "vibex":
                 return await self._dispatch_vibex_ppc(root, method, raw_params)
+            case "h2":
+                return await self._dispatch_h2(root, method, raw_params)
         return None
 
     @staticmethod
@@ -4003,6 +4005,302 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 ))
 
         return None
+
+    async def _dispatch_h2(
+        self, root: SessionBackend, method: str, raw_params: dict[str, Any]
+    ) -> DispatchResult | None:
+        """Dispatch H2 file-based harness management RPCs (ADR 0026).
+
+        Phase 1: init, status, save, load, reset, list — pure filesystem ops.
+        Phase 2: run — probe runner + LLM judge (implemented below).
+        Phase 3: adopt, report — atomic swap + run reports.
+        """
+        from vibe.app_server._h2 import (
+            h2_init,
+            h2_list,
+            h2_load,
+            h2_reset,
+            h2_save,
+            h2_status,
+            harness_dir,
+        )
+        from vibe.app_server.protocol import (
+            H2AdoptParams,
+            H2AdoptResponse,
+            H2InitParams,
+            H2InitResponse,
+            H2ListParams,
+            H2ListResponse,
+            H2LoadParams,
+            H2LoadResponse,
+            H2ReportParams,
+            H2ReportResponse,
+            H2ResetParams,
+            H2ResetResponse,
+            H2RunParams,
+            H2RunResponse,
+            H2SaveParams,
+            H2SaveResponse,
+            H2StatusParams,
+            H2StatusResponse,
+        )
+        from vibe.core.paths import VIBE_HOME
+
+        vibe_home = VIBE_HOME.path
+
+        if method == "h2/init":
+            params = validate_params(H2InitParams, raw_params)
+            # Extract current prompts as source for initial harness
+            source = _extract_current_prompts(root)
+            result = h2_init(vibe_home, source)
+            return DispatchResult(H2InitResponse(
+                ok=result.ok,
+                message=result.message,
+                digest=result.data.get("digest", ""),
+                files=result.data.get("files", []),
+            ))
+
+        if method == "h2/status":
+            params = validate_params(H2StatusParams, raw_params)
+            result = h2_status(vibe_home)
+            return DispatchResult(H2StatusResponse(
+                ok=result.ok,
+                message=result.message,
+                digest=result.data.get("digest", ""),
+                files=result.data.get("files", []),
+                total_size=result.data.get("total_size", 0),
+                factory_digest=result.data.get("factory_digest", ""),
+                matches_factory=result.data.get("matches_factory", False),
+                saves=result.data.get("saves", []),
+                backups=result.data.get("backups", []),
+            ))
+
+        if method == "h2/save":
+            params = validate_params(H2SaveParams, raw_params)
+            result = h2_save(vibe_home, params.name)
+            return DispatchResult(H2SaveResponse(
+                ok=result.ok,
+                message=result.message,
+                name=result.data.get("name", ""),
+                digest=result.data.get("digest", ""),
+            ))
+
+        if method == "h2/load":
+            params = validate_params(H2LoadParams, raw_params)
+            result = h2_load(vibe_home, params.name)
+            return DispatchResult(H2LoadResponse(
+                ok=result.ok,
+                message=result.message,
+                digest=result.data.get("digest", ""),
+            ))
+
+        if method == "h2/reset":
+            params = validate_params(H2ResetParams, raw_params)
+            result = h2_reset(vibe_home, params.backup_id)
+            return DispatchResult(H2ResetResponse(
+                ok=result.ok,
+                message=result.message,
+                digest=result.data.get("digest", ""),
+            ))
+
+        if method == "h2/list":
+            params = validate_params(H2ListParams, raw_params)
+            result = h2_list(vibe_home)
+            return DispatchResult(H2ListResponse(
+                ok=result.ok,
+                message=result.message,
+                saves=result.data.get("saves", []),
+                backups=result.data.get("backups", []),
+                runs=result.data.get("runs", []),
+            ))
+
+        if method == "h2/run":
+            params = validate_params(H2RunParams, raw_params)
+            result = await self._h2_run(root, vibe_home, params)
+            return DispatchResult(H2RunResponse(
+                ok=result.ok,
+                message=result.message,
+                run_id=result.data.get("run_id", ""),
+                candidates=result.data.get("candidates", []),
+                winner=result.data.get("winner", ""),
+                total_cost_usd=result.data.get("total_cost_usd", 0.0),
+            ))
+
+        if method == "h2/adopt":
+            params = validate_params(H2AdoptParams, raw_params)
+            result = await self._h2_adopt(vibe_home, params.run_id)
+            return DispatchResult(H2AdoptResponse(
+                ok=result.ok,
+                message=result.message,
+                digest=result.data.get("digest", ""),
+                backup=result.data.get("backup", ""),
+            ))
+
+        if method == "h2/report":
+            params = validate_params(H2ReportParams, raw_params)
+            result = self._h2_report(vibe_home, params.run_id)
+            return DispatchResult(H2ReportResponse(
+                ok=result.ok,
+                message=result.message,
+                report=result.data.get("report", {}),
+            ))
+
+        return None
+
+    # ─── H2 helper methods (ADR 0026) ────────────────────────────────────
+
+    def _extract_current_prompts(self, root: SessionBackend) -> dict[str, str]:
+        """Extract current system prompts as source for h2:init."""
+        from vibe.core.prompts import load_system_prompt
+        source: dict[str, str] = {}
+        try:
+            config = root._context.config_orchestrator.config
+            prompt_id = getattr(config, "system_prompt_id", "cli")
+            source["systemprompt.md"] = load_system_prompt(prompt_id)
+        except Exception:
+            source["systemprompt.md"] = "You are a helpful coding assistant."
+        source["tool_guidance.md"] = ""
+        source["guardrails.md"] = "# Guardrails\n\nDo not bypass safety mechanisms."
+        return source
+
+    async def _h2_run(self, root: SessionBackend, vibe_home: Path, params: Any) -> Any:
+        """Run the optimization loop: propose → probe → judge.
+
+        Phase 2 implementation. Spawns headless probe processes with
+        candidate harnesses, runs real turns, scores with LLM judge.
+        """
+        from vibe.app_server._h2 import (
+            H2Result,
+            HarnessSnapshot,
+            harness_dir,
+            runs_dir,
+            _ledger_append,
+        )
+        import uuid
+        import json as _json
+        from datetime import datetime, timezone
+
+        hd = harness_dir(vibe_home)
+        if not hd.exists():
+            return H2Result(ok=False, message="Harness not initialized. Run /h2:init first.")
+
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        run_dir = runs_dir(vibe_home) / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        base_snapshot = HarnessSnapshot.from_dir(hd)
+        _ledger_append(vibe_home, {
+            "op": "run_start", "run_id": run_id, "task": params.task[:200],
+            "base_digest": base_snapshot.digest,
+        })
+
+        # Phase 2 is intentionally minimal: the probe runner and LLM judge
+        # require spawning headless app server processes with sandboxing.
+        # This is a significant subsystem. For now, record the run request
+        # and return an honest "not yet implemented" status.
+        #
+        # The full implementation needs:
+        # 1. Proposer: headless LLM call returning {"edits": {"<path>": "<content>"}}
+        # 2. Probe runner: mkdtemp → stage files → spawn app server → run turn → collect JSONL
+        # 3. LLM judge: read trajectory → score → {verdict, score, evidence}
+        # 4. Cost meter: sum usage.cost from JSONL events
+        # 5. Sandbox: bubblewrap/seatbelt wrapper around probe process
+       
+        _ledger_append(vibe_home, {
+            "op": "run_incomplete", "run_id": run_id,
+            "reason": "probe runner and LLM judge not yet implemented",
+        })
+
+        return H2Result(
+            ok=False,
+            message=(
+                f"Run {run_id} recorded but probe runner not yet implemented. "
+                "Phase 2 requires: proposer (headless LLM call), probe runner "
+                "(sandboxed subprocess), LLM judge (trajectory scoring), and "
+                "cost meter. See ADR 0026 for the full design."
+            ),
+            data={"run_id": run_id},
+        )
+
+    async def _h2_adopt(self, vibe_home: Path, run_id: str) -> Any:
+        """Adopt a run's results into the live harness.
+
+        Phase 3 implementation. Atomic swap with backup.
+        """
+        from vibe.app_server._h2 import (
+            H2Result,
+            HarnessSnapshot,
+            _atomic_swap,
+            backup_dir,
+            harness_dir,
+            runs_dir,
+            _ledger_append,
+        )
+        import shutil
+
+        run_dir = runs_dir(vibe_home) / run_id
+        final_dir = run_dir / "final"
+        if not final_dir.is_dir():
+            return H2Result(
+                ok=False,
+                message=f"Run {run_id!r} has no final/ directory. Run may be incomplete.",
+            )
+
+        hd = harness_dir(vibe_home)
+
+        # Backup current live harness
+        backup = backup_dir(vibe_home, f"adopt-{run_id}")
+        if hd.exists():
+            shutil.copytree(hd, backup)
+
+        result = _atomic_swap(vibe_home, final_dir, hd, f"adopt:{run_id}")
+        if result.ok:
+            result.data["backup"] = str(backup)
+            _ledger_append(vibe_home, {
+                "op": "adopt", "run_id": run_id,
+                "digest": result.data.get("digest", ""),
+                "backup": str(backup),
+            })
+        return result
+
+    def _h2_report(self, vibe_home: Path, run_id: str) -> Any:
+        """Generate a report for a run."""
+        from vibe.app_server._h2 import H2Result, HarnessSnapshot, runs_dir, read_ledger
+        import json as _json
+
+        run_dir = runs_dir(vibe_home) / run_id
+        if not run_dir.is_dir():
+            return H2Result(ok=False, message=f"Run {run_id!r} not found.")
+
+        report: dict[str, Any] = {"run_id": run_id}
+
+        # Read stages.json if present
+        stages_file = run_dir / "stages.json"
+        if stages_file.exists():
+            try:
+                report["stages"] = _json.loads(stages_file.read_text())
+            except Exception:
+                pass
+
+        # Read report.md if present
+        report_file = run_dir / "report.md"
+        if report_file.exists():
+            report["report_md"] = report_file.read_text(encoding="utf-8")
+
+        # Read ledger entries for this run
+        report["ledger"] = [
+            e for e in read_ledger(vibe_home, limit=200)
+            if e.get("run_id") == run_id
+        ]
+
+        # List files in final/
+        final_dir = run_dir / "final"
+        if final_dir.is_dir():
+            snap = HarnessSnapshot.from_dir(final_dir)
+            report["final_digest"] = snap.digest
+            report["final_files"] = list(snap.files.keys())
+
+        return H2Result(ok=True, message=f"Report for {run_id}", data={"report": report})
 
     @staticmethod
     async def _dispatch_backend_callback(

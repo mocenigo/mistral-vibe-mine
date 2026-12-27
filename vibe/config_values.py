@@ -11,16 +11,13 @@ DEFAULT_LOG_LEVEL = "WARNING"
 type AudioClient = Literal["mistral"]
 THINKING_LEVELS: tuple[str, ...] = ("off", "low", "medium", "high", "xhigh", "max")
 
-# Vibex mode levels — separate from reasoning effort levels.
-# These appear in the thinking picker but are mode selectors, not effort levels.
-# When selected, the server changes the system prompt and enables features
-# rather than sending a reasoning effort to the model provider.
+# Vibex mode levels — prompt variations only, separate from reasoning effort.
+# PPC (harness optimization) is NOT a thinking level — it has its own /h2:*
+# slash commands per ADR 0026.
 VIBEX_LEVEL_PERSISTENT = "persistent"
-VIBEX_LEVEL_PPC = "persistent-ppc"
-VIBEX_LEVEL_FREEHAND = "persistent-ppc-freehand"
+VIBEX_LEVEL_FREEHAND = "persistent-freehand"
 VIBEX_LEVELS: tuple[str, ...] = (
     VIBEX_LEVEL_PERSISTENT,
-    VIBEX_LEVEL_PPC,
     VIBEX_LEVEL_FREEHAND,
 )
 
