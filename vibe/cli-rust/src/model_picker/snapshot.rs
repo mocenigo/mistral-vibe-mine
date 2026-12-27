@@ -81,7 +81,8 @@ fn model_option(model: crate::server::ModelView) -> Option<ModelOption> {
     Some(ModelOption {
         display_name: model.display_name.unwrap_or_else(|| model.alias.clone()),
         alias: model.alias,
-        thinking: model.thinking.unwrap_or_default(),
+        thinking: crate::thinking_picker::bare_level(&model.thinking.unwrap_or_default())
+            .to_owned(),
         thinking_levels,
         missing_api_key: model.missing_api_key,
         cost_budget_available: model.cost_budget_available,

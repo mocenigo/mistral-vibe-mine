@@ -117,3 +117,21 @@ fn arrows_on_a_standard_row_do_nothing() {
     let buffer = redraw(&mut app);
     assert!(row_containing(&buffer, "Persistent").contains("[high] (default)"));
 }
+
+#[test]
+fn a_status_line_thinking_with_its_effort_anchors_on_the_level_row() {
+    // The status line's thinking carries "persistent, high" once a vibex
+    // level runs; the picker must highlight the level, not lose the anchor.
+    let mut app = App::default();
+    let rt = json!({"runtime": {"config": {"activeModel": {
+        "alias": "m",
+        "thinking": "persistent, high",
+        "thinkingLevels": ["off", "low", "high", "max", "persistent", "persistent-freehand"],
+        "vibexPersistentEffort": "", "vibexFreehandEffort": ""
+    }, "defaultModelAlias": "m", "models": []}}});
+    vibe_rs::event_handler::apply_runtime_value(&mut app, &rt);
+    assert_eq!(app.thinking_picker.current_level, "persistent");
+    thinking_picker::open(&mut app);
+    let selected = app.thinking_picker.list.selected();
+    assert_eq!(app.thinking_picker.levels[selected], "persistent");
+}

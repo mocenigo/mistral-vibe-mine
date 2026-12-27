@@ -264,13 +264,20 @@ def _route_facts(
     vibex_mode = os.environ.get("VIBEX_MODE") == "1"
 
     # When a vibex persistence level is active, the status line shows the
-    # vibex level (e.g. "persistent") instead of the dynamic effort level.
-    # The effort sent to the model provider is unchanged — this is display-only.
+    # level with the effort it runs at ("persistent, high"), so an effort
+    # the persistence process changes stays visible. The effort sent to
+    # the model provider is unchanged — this is display-only; the picker
+    # strips the ", effort" suffix to match rows.
     vibex_display = (
         config.vibex_level
         if vibex_mode and is_vibex_level(config.vibex_level)
         else None
     )
+
+    def display(effort: str) -> str:
+        if not vibex_display:
+            return effort
+        return f"{vibex_display}, {effort}" if effort else vibex_display
 
     try:
         facts = compile_agent_route_facts(
@@ -283,9 +290,7 @@ def _route_facts(
             levels.append(thinking)
         if vibex_mode:
             levels = append_vibex_levels(levels)
-        return _RouteFacts(
-            model.auto_compact_threshold, vibex_display or thinking, levels
-        )
+        return _RouteFacts(model.auto_compact_threshold, display(thinking), levels)
     # Add VIBEX_LEVELS at the projection layer (picker display only).
     # They are NOT in route facts sent to the model provider.
     picker_levels = list(facts.thinking_levels)
@@ -293,7 +298,7 @@ def _route_facts(
         picker_levels = append_vibex_levels(picker_levels)
     return _RouteFacts(
         facts.compaction_threshold,
-        vibex_display or facts.thinking,
+        display(facts.thinking),
         picker_levels,
         facts.threshold_warning,
     )

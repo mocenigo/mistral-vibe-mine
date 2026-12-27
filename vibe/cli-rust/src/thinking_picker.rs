@@ -59,6 +59,12 @@ pub fn is_vibex_level(level: &str) -> bool {
     VIBEX_LEVELS.iter().any(|(name, _)| *name == level)
 }
 
+/// The level a wire `thinking` names: a status line carries the vibex
+/// level with its live effort ("persistent, high"); rows match the level.
+pub fn bare_level(level: &str) -> &str {
+    level.split(',').next().unwrap_or(level)
+}
+
 /// The effort a Vibex row shows: its cycled or stored value, else its default.
 fn row_effort(app: &App, level: &str) -> String {
     app.thinking_picker
@@ -289,7 +295,7 @@ pub fn apply_runtime(app: &mut App, response: &Value) {
         return;
     };
     if let Some(level) = model.thinking {
-        app.thinking_picker.current_level = level;
+        app.thinking_picker.current_level = bare_level(&level).to_owned();
     }
     // The Vibex rows' efforts come from the server with the rest of the
     // model's set — but only while the picker is closed: a runtime push must
