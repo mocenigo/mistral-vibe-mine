@@ -165,6 +165,10 @@ include = [
     # explicitly so Maturin does not filter its Python sources out.
     { path = "mistralai_vibe_local_harness/*", format = "wheel" },
     { path = "mistralai_vibe_local_harness/**/*", format = "wheel" },
+    # Entry point wrappers that sanitize sys.path before importing vibe.
+    { path = "vibex_launcher.py", format = "wheel" },
+    { path = "vibex_acp_launcher.py", format = "wheel" },
+    { path = "vibex_app_server_launcher.py", format = "wheel" },
 ]
 exclude = [
     "**/__pycache__/**",
@@ -174,12 +178,12 @@ exclude = [
 features = ["extension-module"]
 
 [project.scripts]
-vibex = "vibe.cli.launcher:main"
-vibex-acp = "vibe.acp.entrypoint:main"
-vibex-app-server = "vibe.app_server.stdio:main"
+vibex = "vibex_launcher:main"
+vibex-acp = "vibex_acp_launcher:main"
+vibex-app-server = "vibex_app_server_launcher:main"
 # The Rust binary (vibe-rs) looks for "vibe-app-server" by name.
 # Keep this alias so the binary can spawn the app server.
-vibe-app-server = "vibe.app_server.stdio:main"
+vibe-app-server = "vibex_app_server_launcher:main"
 
 [tool.uv]
 constraint-dependencies = [
