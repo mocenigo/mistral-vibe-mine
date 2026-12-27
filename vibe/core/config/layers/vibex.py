@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from vibe.core.config.layers._base import BaseTomlConfigLayer
+from vibe.core.config.layers.user import UserConfigLayer
 
 
-class VibexConfigLayer(BaseTomlConfigLayer):
+class VibexConfigLayer(UserConfigLayer):
     """Vibex-specific config overlay, read only when VIBEX_MODE=1.
 
     Reads ``~/.vibe/config_vibex.toml`` and sits above the user ``config.toml``
@@ -15,13 +15,5 @@ class VibexConfigLayer(BaseTomlConfigLayer):
 
     NAME = "vibex-toml"
 
-    def __init__(self, *, path: Path, name: str = NAME) -> None:
-        super().__init__(name=name)
-        self._path = path
-
-    @property
-    def _target_path(self) -> Path:
-        return self._path
-
-    async def _check_trust(self) -> bool:
-        return True
+    def __init__(self, *, path: Path) -> None:
+        super().__init__(path=path, name=self.NAME)

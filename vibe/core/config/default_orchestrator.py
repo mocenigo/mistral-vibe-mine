@@ -67,22 +67,24 @@ async def build_default_orchestrator(
         else None
     )
     # Vibex overlay: config_vibex.toml sits above config.toml, only when
-    # VIBEX_MODE=1 is set by the vibex launcher. Original vibe never sees it.
+    # VIBEX_MODE=1 is set by the vibex launcher AND the user source is enabled.
+    # Original vibe never sees it. The vibex layer is NOT the default write
+    # target — _write_vibex_level explicitly targets it via target_layer.
     vibex_layer = (
         VibexConfigLayer(path=manager.user_vibex_config_file)
         if os.environ.get("VIBEX_MODE") == "1"
+        and "user" in manager.sources
+        and isinstance(user_layer, UserConfigLayer)
         else None
     )
     project_layer = project_config_layer(manager)
     override_layer = OverridesLayer(data=data or {})
 
     def default_layer_resolver() -> ConfigLayer[RawConfig]:
-        # Vibex config wins by default when active: vibex-specific keys
-        # (vibex_level, prompt ids) belong in config_vibex.toml.
-        if vibex_layer is not None:
-            return vibex_layer
         # User config wins by default: a project config discovered by walking up
         # parents is rarely the scope the user meant in a monorepo.
+        # The vibex layer is NOT the default — vibex-specific writes explicit-
+        # ly target it via target_layer in _write_vibex_level.
         if user_layer is not None:
             return user_layer
         if project_layer is not None and project_layer.is_trusted:

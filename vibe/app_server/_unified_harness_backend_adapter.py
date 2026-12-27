@@ -17922,9 +17922,20 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
 
-        target_layer = (
-            OverridesLayer.NAME if params.session_only else orchestrator.writable_layer_name
-        )
+        # Explicitly target the vibex layer when available (VIBEX_MODE=1).
+        # Fall back to the default writable layer otherwise.
+        if params.session_only:
+            target_layer = OverridesLayer.NAME
+        else:
+            from vibe.core.config.layers.vibex import VibexConfigLayer
+            vibex_layer = next(
+                (l for l in orchestrator.layers if isinstance(l, VibexConfigLayer)),
+                None,
+            )
+            target_layer = (
+                vibex_layer.name if vibex_layer is not None
+                else orchestrator.writable_layer_name
+            )
 
         ops = [
             ConfigWriteOpWire(
@@ -18001,21 +18012,34 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
     async def _clear_vibex_level(
         self, session_id: str, session_only: bool
     ) -> None:
-        """Clear Vibex state when switching to a standard effort level."""
+        """Clear Vibex state when switching to a standard effort level.
+
+        Uses `remove` ops (not `set` with defaults) so the user's original
+        values from config.toml are revealed, not overwritten.
+        """
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
 
-        target_layer = (
-            OverridesLayer.NAME if session_only else orchestrator.writable_layer_name
-        )
+        if session_only:
+            target_layer = OverridesLayer.NAME
+        else:
+            from vibe.core.config.layers.vibex import VibexConfigLayer
+            vibex_layer = next(
+                (l for l in orchestrator.layers if isinstance(l, VibexConfigLayer)),
+                None,
+            )
+            target_layer = (
+                vibex_layer.name if vibex_layer is not None
+                else orchestrator.writable_layer_name
+            )
 
         ops = [
             ConfigWriteOpWire(
-                op="set", path="/system_prompt_id", value="cli",
+                op="remove", path="/system_prompt_id",
                 target_layer=target_layer,
             ),
             ConfigWriteOpWire(
-                op="set", path="/vibex_level", value="",
+                op="remove", path="/vibex_level",
                 target_layer=target_layer,
             ),
         ]
