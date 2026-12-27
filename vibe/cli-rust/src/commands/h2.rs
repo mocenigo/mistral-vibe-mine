@@ -127,17 +127,19 @@ fn format_response(subcommand: &str, response: &Value) -> String {
 }
 
 fn show_usage(app: &mut App) {
-    let text = "Usage: /h2 <subcommand> [args]\n\
-        \n\
-        init              Initialize harness from current prompts\n\
-        status            Show current harness status\n\
-        save <name>       Snapshot current harness as named save\n\
-        load <name>       Load a named save (backs up current)\n\
-        reset [backup-id] Restore from backup or factory defaults\n\
-        list              List saves, backups, and runs\n\
-        run <task>        Run optimization loop on a task\n\
-        adopt <run-id>    Adopt a run's results into live harness\n\
-        report <run-id>   Show run report";
+    let text = concat!(
+        "Usage: /h2 <subcommand> [args]\n",
+        "\n",
+        "init              Initialize harness from current prompts\n",
+        "status            Show current harness status\n",
+        "save <name>       Snapshot current harness as named save\n",
+        "load <name>       Load a named save (backs up current)\n",
+        "reset [backup-id] Restore from backup or factory defaults\n",
+        "list              List saves, backups, and runs\n",
+        "run <task>        Run optimization loop on a task\n",
+        "adopt <run-id>    Adopt a run's results into live harness\n",
+        "report <run-id>   Show run report",
+    );
     let id = crate::commands::submission::new_message_id();
     local::add_command_status(&mut app.view.transcript, &id, text);
 }
