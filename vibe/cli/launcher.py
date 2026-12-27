@@ -185,6 +185,10 @@ def _rust_cli_binary() -> Path:
 def _app_server_env(
     env: dict[str, str], app_server_cmd: list[str] | None, *, bundled: bool
 ) -> dict[str, str]:
+    # A pre-set VIBE_APP_SERVER_CMD (e.g. from the vibex wrapper) takes
+    # precedence — it forces a private server via the Rust gates' override.
+    if app_server_cmd is None and env.get("VIBE_APP_SERVER_CMD"):
+        return {"VIBE_APP_SERVER_CMD": env["VIBE_APP_SERVER_CMD"]}
     if app_server_cmd is not None:
         return {"VIBE_APP_SERVER_CMD": shlex.join(app_server_cmd)}
     if bundled:
