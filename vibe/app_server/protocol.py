@@ -138,6 +138,15 @@ from vibe.utils.mcp import MCPAddTransport
 SERVER_METHODS: tuple[str, ...] = (
     "account/read",
     "agents/list",
+    "h2/init",
+    "h2/status",
+    "h2/save",
+    "h2/load",
+    "h2/reset",
+    "h2/list",
+    "h2/run",
+    "h2/adopt",
+    "h2/report",
     "artifacts/list",
     "artifacts/markViewed",
     "artifacts/runAction",
@@ -795,6 +804,126 @@ class SessionContinueParams(SessionOpenParams):
 class SessionContinueResponse(EventWatermarkResponse):
     state: PublicSessionState
     runtime_generation: OptionalRuntimeGeneration = None
+
+
+# ─── H2 file-based harness management RPCs (ADR 0026) ────────────────────
+
+
+class H2InitParams(ProtocolModel):
+    """Initialize the harness directory from current prompts."""
+
+    session_id: str = ""
+
+
+class H2InitResponse(ProtocolModel):
+    ok: bool
+    message: str
+    digest: str = ""
+    files: list[str] = Field(default_factory=list)
+
+
+class H2StatusParams(ProtocolModel):
+    session_id: str = ""
+
+
+class H2StatusResponse(ProtocolModel):
+    ok: bool
+    message: str
+    digest: str = ""
+    files: list[str] = Field(default_factory=list)
+    total_size: int = 0
+    factory_digest: str = ""
+    matches_factory: bool = False
+    saves: list[str] = Field(default_factory=list)
+    backups: list[str] = Field(default_factory=list)
+
+
+class H2SaveParams(ProtocolModel):
+    session_id: str = ""
+    name: str
+
+
+class H2SaveResponse(ProtocolModel):
+    ok: bool
+    message: str
+    name: str = ""
+    digest: str = ""
+
+
+class H2LoadParams(ProtocolModel):
+    session_id: str = ""
+    name: str
+
+
+class H2LoadResponse(ProtocolModel):
+    ok: bool
+    message: str
+    digest: str = ""
+
+
+class H2ResetParams(ProtocolModel):
+    session_id: str = ""
+    backup_id: str | None = None
+
+
+class H2ResetResponse(ProtocolModel):
+    ok: bool
+    message: str
+    digest: str = ""
+
+
+class H2ListParams(ProtocolModel):
+    session_id: str = ""
+
+
+class H2ListResponse(ProtocolModel):
+    ok: bool
+    message: str
+    saves: list[dict[str, Any]] = Field(default_factory=list)
+    backups: list[dict[str, Any]] = Field(default_factory=list)
+    runs: list[str] = Field(default_factory=list)
+
+
+class H2RunParams(ProtocolModel):
+    """Run the optimization loop on a task."""
+
+    session_id: str = ""
+    task: str
+    max_candidates: int = 3
+
+
+class H2RunResponse(ProtocolModel):
+    ok: bool
+    message: str
+    run_id: str = ""
+    candidates: list[dict[str, Any]] = Field(default_factory=list)
+    winner: str = ""
+    total_cost_usd: float = 0.0
+
+
+class H2AdoptParams(ProtocolModel):
+    """Adopt a run's results into the live harness."""
+
+    session_id: str = ""
+    run_id: str
+
+
+class H2AdoptResponse(ProtocolModel):
+    ok: bool
+    message: str
+    digest: str = ""
+    backup: str = ""
+
+
+class H2ReportParams(ProtocolModel):
+    session_id: str = ""
+    run_id: str
+
+
+class H2ReportResponse(ProtocolModel):
+    ok: bool
+    message: str
+    report: dict[str, Any] = Field(default_factory=dict)
 
 
 class SessionForkParams(ProtocolModel):

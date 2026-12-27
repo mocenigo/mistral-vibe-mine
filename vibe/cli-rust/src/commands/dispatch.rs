@@ -91,6 +91,7 @@ pub(super) fn run_command(
             let args = command_args(value);
             stress::toggle(app, client, args);
         }
+        "/h2" => super::h2::run(app, client, command_args(value)),
         _ => ui::notice::show_sticky(
             app,
             Severity::Warning,

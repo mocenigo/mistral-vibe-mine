@@ -21,7 +21,24 @@ AUTH_MECHANISM_FILE = GlobalPath(lambda: VIBE_HOME.path / "auth_mechanism.json")
 OIDC_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "oidc_tokens.json")
 OIDC_SEALED_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "oidc_tokens.sealed.json")
 MCP_OAUTH_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "mcp_oauth_tokens.json")
-SESSION_LOG_DIR = GlobalPath(lambda: VIBE_HOME.path / "logs" / "session")
+
+
+def _session_log_dir() -> Path:
+    """Sessions live under VIBE_HOME, unless a process opts out.
+
+    ``VIBE_SESSION_LOG_DIR`` redirects one process's sessions (the PPC
+    probe runner keeps its throwaway probe sessions beside the run's
+    artifacts instead of the shared store).
+    """
+    import os
+
+    override = os.environ.get("VIBE_SESSION_LOG_DIR", "")
+    if override:
+        return Path(override)
+    return VIBE_HOME.path / "logs" / "session"
+
+
+SESSION_LOG_DIR = GlobalPath(_session_log_dir)
 WORKTREES_DIR = GlobalPath(lambda: VIBE_HOME.path / "worktrees")
 # Every plugin's ``${PLUGIN_DATA}``: one folder per installed plugin, kept
 # between sessions and across updates (Agent Plugins 1.0 §9.1, DSK-2399).
