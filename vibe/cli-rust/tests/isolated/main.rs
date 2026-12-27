@@ -10,6 +10,13 @@ fn require_nextest() {
     }
 }
 
+/// The developer shell may export VIBEX_MODE=1 (leaked from a live vibex
+/// session); isolated tests assume plain vibe unless they set it themselves.
+#[ctor::ctor]
+fn isolate_vibex_mode() {
+    std::env::remove_var("VIBEX_MODE");
+}
+
 /// Libtest name of test `$name` in the calling module, for helper tests the binary re-runs.
 macro_rules! test_name {
     ($name:expr) => {
@@ -40,6 +47,7 @@ mod clipboard_linux;
 mod clipboard_tmux;
 mod completion_manager;
 mod composer_cursor_line;
+mod composer_vibex_badge;
 mod config_editor;
 mod crash_report_dsn_handoff;
 mod deleted_working_directory;

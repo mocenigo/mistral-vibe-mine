@@ -7,6 +7,13 @@ fn isolate_host_clipboard() {
     vibe_rs::clipboard::set_sink(std::sync::Arc::new(vibe_rs::clipboard::NullClipboard));
 }
 
+/// The developer shell may export VIBEX_MODE=1 (leaked from a live vibex
+/// session); unit tests assume plain vibe. Clear it once, before any test.
+#[ctor::ctor]
+fn isolate_vibex_mode() {
+    std::env::remove_var("VIBEX_MODE");
+}
+
 #[path = "common/mod.rs"]
 mod common;
 
@@ -865,6 +872,8 @@ mod theme_detection;
 mod theme_scrollbar;
 #[path = "units/thinking_picker.rs"]
 mod thinking_picker;
+#[path = "units/thinking_picker_vibex.rs"]
+mod thinking_picker_vibex;
 #[path = "units/todo_sidebar_close.rs"]
 mod todo_sidebar_close;
 #[path = "units/toggle_scroll.rs"]
