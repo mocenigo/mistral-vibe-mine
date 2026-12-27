@@ -212,7 +212,7 @@ def h2_init(vibe_home: Path, source_prompts: dict[str, str]) -> H2Result:
     if hd.exists() and any(hd.iterdir()):
         return H2Result(
             ok=False,
-            message="Harness already initialized. Use /h2:reset to restore factory defaults.",
+            message="Harness already initialized. Use /h2 reset to restore factory defaults.",
         )
 
     # Create directory structure
@@ -221,11 +221,16 @@ def h2_init(vibe_home: Path, source_prompts: dict[str, str]) -> H2Result:
     runs_dir(vibe_home).mkdir(parents=True, exist_ok=True)
     library_dir(vibe_home).mkdir(parents=True, exist_ok=True)
 
-    # Write initial files to both live and factory
+    # Write initial files to both live and factory. A file over the size cap
+    # is skipped: written, it would make the factory impossible to re-load
+    # (every swap validates against the same cap).
+    skipped: list[str] = []
     for relpath, content in source_prompts.items():
         err = validate_harness_path(relpath)
-        if err:
-            continue  # Skip invalid paths during init
+        if err or len(content.encode("utf-8")) > MAX_FILE_SIZE:
+            if err is None:
+                skipped.append(relpath)
+            continue  # Skip invalid or oversized paths during init
         for base in (hd, fd):
             dest = base / relpath
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -234,9 +239,13 @@ def h2_init(vibe_home: Path, source_prompts: dict[str, str]) -> H2Result:
     _ledger_append(vibe_home, {"op": "init", "files": list(source_prompts.keys())})
 
     snap = HarnessSnapshot.from_dir(hd)
+    note = f" (skipped as oversized: {', '.join(skipped)})" if skipped else ""
     return H2Result(
         ok=True,
-        message=f"Initialized harness with {len(snap.files)} files (digest: {snap.digest})",
+        message=(
+            f"Initialized harness with {len(snap.files)} files "
+            f"(digest: {snap.digest}){note}"
+        ),
         data={"digest": snap.digest, "files": list(snap.files.keys())},
     )
 
@@ -246,7 +255,7 @@ def h2_status(vibe_home: Path) -> H2Result:
     hd = harness_dir(vibe_home)
     if not hd.exists():
         return H2Result(
-            ok=False, message="Harness not initialized. Run /h2:init first."
+            ok=False, message="Harness not initialized. Run /h2 init first."
         )
 
     snap = HarnessSnapshot.from_dir(hd)
@@ -404,7 +413,7 @@ def h2_reset(vibe_home: Path, backup_id: str | None = None) -> H2Result:
         src = factory_dir(vibe_home)
         if not src.is_dir():
             return H2Result(
-                ok=False, message="Factory defaults not found. Run /h2:init first."
+                ok=False, message="Factory defaults not found. Run /h2 init first."
             )
 
     # Backup current before reset (skip if a same-second backup already exists)
@@ -954,8 +963,11 @@ def build_proposer_prompt(
     current_files: dict[str, str], task: str, max_candidates: int = 3
 ) -> str:
     """Build the user message for the proposer call."""
+    # Whole-file replacement proposals need the whole file in view: a
+    # truncated file invites the proposer to rewrite a tail it never saw.
     files_text = "\n".join(
-        f"--- {path} ---\n{content[:3000]}" for path, content in current_files.items()
+        f"--- {path} ---\n{content[:MAX_FILE_SIZE]}"
+        for path, content in current_files.items()
     )
     return f"""## Current Harness Files
 {files_text}

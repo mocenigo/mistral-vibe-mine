@@ -33,9 +33,11 @@ def main() -> None:
     os.environ["VIBE_APP_SERVER_CMD"] = str(app_server)
     os.environ["VIBE_APP_SERVER_CWD"] = sys.prefix
 
-    # 3. Mark vibex mode.
+    # 3. Mark vibex mode. Exact match on the binary name — the same rule the
+    # inner launcher documents — so renamed symlinks and unrelated scripts
+    # don't accidentally trigger it.
     invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
-    if "vibex" in invocation:
+    if invocation in {"vibex", "vibex.exe"}:
         os.environ["VIBEX_MODE"] = "1"
 
     # Now import the real launcher.

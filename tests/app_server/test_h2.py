@@ -147,6 +147,23 @@ def test_init_writes_frozen_files(tmp_path):
     assert (home / "harness" / "tool_guidance.md").read_text() == "T"
 
 
+def test_init_skips_oversized_files_so_factory_stays_loadable(tmp_path):
+    """A file over the cap is skipped at init: written, it would make the
+    factory impossible to re-load, since every swap validates the same cap.
+    """
+    from vibe.app_server._h2 import MAX_FILE_SIZE
+
+    home = tmp_path / "vibe-home"
+    prompts = {"systemprompt.md": "S", "tool_guidance.md": "x" * (MAX_FILE_SIZE + 1)}
+    result = h2_init(home, prompts)
+    assert result.ok, result.message
+    assert "tool_guidance.md" in result.message
+    assert not (home / "harness" / "tool_guidance.md").exists()
+    assert (home / "harness" / "systemprompt.md").read_text() == "S"
+    # The factory the swap validates is exactly what init wrote.
+    assert h2_reset(home).ok
+
+
 # ─── Reference validation ─────────────────────────────────────────────────
 
 

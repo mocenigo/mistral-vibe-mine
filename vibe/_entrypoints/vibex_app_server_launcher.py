@@ -20,7 +20,15 @@ def main() -> None:
     # Neutral cwd.
     os.chdir(sys.prefix)
 
+    # Vibex mode: the TUI parent usually passes it in the environment, but a
+    # directly spawned server (editor integration, manual stdio run) must not
+    # silently degrade to plain-vibe behavior with a ~/.vibex home.
+    invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
+    if invocation in {"vibex-app-server", "vibex-app-server.exe"}:
+        os.environ["VIBEX_MODE"] = "1"
+
     from vibe.app_server.stdio import main as stdio_main
+
     stdio_main()
 
 

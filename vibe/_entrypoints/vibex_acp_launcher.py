@@ -17,7 +17,16 @@ def main() -> None:
     os.environ["VIBE_HOME"] = str(vibex_home)
 
     os.chdir(sys.prefix)
+
+    # Vibex mode: without it the ACP process would run as plain vibe with a
+    # ~/.vibex home — a different session store than the TUI's, and no
+    # persistence levels.
+    invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
+    if invocation in {"vibex-acp", "vibex-acp.exe"}:
+        os.environ["VIBEX_MODE"] = "1"
+
     from vibe.acp.entrypoint import main as acp_main
+
     acp_main()
 
 

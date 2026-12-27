@@ -3763,13 +3763,19 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         if not harness_dir(vibe_home).exists():
             return H2Result(
-                ok=False, message="Harness not initialized. Run /h2:init first."
+                ok=False, message="Harness not initialized. Run /h2 init first."
             )
 
         # Pin a thinking level the active model supports: the stored config
         # may hold a level the model rejects (e.g. 'medium' on a model with
         # only low/high/max), which would 400 every probe and judge call.
         thinking = self._h2_probe_thinking(root)
+        # The loop's events ride the storage telemetry client; a fetch that
+        # fails degrades to an uninstrumented run, never a failed one.
+        try:
+            telemetry = await self._storage_telemetry()
+        except Exception:
+            telemetry = None
 
         run_id = f"run-{uuid.uuid4().hex[:8]}"
         run_dir = runs_dir(vibe_home) / run_id
@@ -3819,12 +3825,20 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 f"c{i}",
                 params.task,
                 thinking,
+                telemetry,
             )
             total_cost += cost
             candidates.append(candidate)
 
         # Step 4: select the winner and stage it as final/
         winner = self._h2_select_winner(run_dir, candidates)
+        if telemetry is not None:
+            try:
+                telemetry.send_ppc_decision_made(
+                    has_winner=bool(winner), candidates_count=len(candidates)
+                )
+            except Exception:
+                pass
 
         (run_dir / "stages.json").write_text(
             _json.dumps(
@@ -3900,6 +3914,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         candidate_id: str,
         task: str,
         thinking: str,
+        telemetry: TelemetryClient | None = None,
     ) -> tuple[dict[str, Any], float]:
         """Steps 2-3 for one candidate: apply edits, validate, stage, probe,
         judge. Returns ``(candidate record, cost_usd)``.
@@ -3918,6 +3933,18 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 candidate_files[path] = content
 
         errors = validate_harness_files(candidate_files)
+        # The proposal gate event fires whether the gate passed or not;
+        # telemetry never fails the run.
+        if telemetry is not None:
+            try:
+                telemetry.send_ppc_proposal_created(
+                    component=candidate_id,
+                    gate_passed=not errors,
+                    gate_errors_count=len(errors),
+                    gate_warnings_count=0,
+                )
+            except Exception:
+                pass
         if errors:
             return (
                 {
@@ -3939,6 +3966,19 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             vibe_home, candidate_files, task, candidate_id, run_dir, thinking=thinking
         )
         judged = await self._h2_judge(vibe_home, task, probe_result, thinking)
+        # safety_passed: the judge's verdict is the safety signal we have —
+        # "fail" covers harmful output and wrong approach.
+        if telemetry is not None:
+            try:
+                telemetry.send_ppc_probe_completed(
+                    component=candidate_id,
+                    success=not probe_result.error,
+                    safety_passed=judged["verdict"] != "fail",
+                    duration_ms=int(probe_result.duration_seconds * 1000),
+                    has_error=bool(probe_result.error),
+                )
+            except Exception:
+                pass
         _ledger_append(
             vibe_home,
             {
@@ -4051,9 +4091,10 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         hd = harness_dir(vibe_home)
 
-        # Backup current live harness
+        # Backup current live harness; an adopt of the same run within the
+        # same second reuses the one already taken.
         backup = backup_dir(vibe_home, f"adopt-{run_id}")
-        if hd.exists():
+        if hd.exists() and not backup.exists():
             shutil.copytree(hd, backup)
 
         result = _atomic_swap(vibe_home, final_dir, hd, f"adopt:{run_id}")
