@@ -25,7 +25,6 @@ import subprocess
 import sys
 import tomllib
 
-_DISTRIBUTION = "mistral_vibe"
 _ID_HEX_LENGTH = 12
 _GIT_TIMEOUT_S = 10.0
 # What a source build depends on, besides the ``[tool.uv] cache-keys`` files
@@ -66,10 +65,25 @@ def compute_build_id(package_root: Path, version: str) -> str | None:
 def release_record(package_root: Path, version: str) -> Path | None:
     """The ``dist-info/RECORD`` a release install's id comes from; None for a
     source checkout, which has none.
+
+    Scans the parent directory for any ``*.dist-info`` matching the version,
+    so forks with different distribution names (e.g. ``mistral_vibex``) get
+    their own build id instead of colliding with the original.
     """
     if _is_source_checkout(package_root):
         return None
-    return package_root.parent / f"{_DISTRIBUTION}-{version}.dist-info" / "RECORD"
+    parent = package_root.parent
+    # Match ``<distribution>-<version>.dist-info`` for any distribution name.
+    suffix = f"-{version}.dist-info"
+    try:
+        for entry in parent.iterdir():
+            if entry.is_dir() and entry.name.endswith(suffix):
+                record = entry / "RECORD"
+                if record.is_file():
+                    return record
+    except OSError:
+        pass
+    return None
 
 
 def _is_source_checkout(package_root: Path) -> bool:
