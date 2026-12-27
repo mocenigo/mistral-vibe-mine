@@ -31,8 +31,9 @@ Before architecture-affecting changes, read [0002 Ownership Boundaries](docs/adr
 | Starting, finding or connecting to the shared app server, its socket or named pipe, the hello handshake, its access checks, which connection may write to a session, keeping a CLI session running in the background or taking it back, or which commands keep a private app server | [0023 Shared App Server](docs/adr/0023-shared-app-server.md) |
 | The local OS sandbox: `[sandbox]` settings, filesystem or network rules, the Workspace base profile, escaping the sandbox, the sandbox network proxy, or wrapping a command or file tool in Seatbelt, bubblewrap or the Windows sandbox user | [0024 Local OS Sandbox](docs/adr/0024-local-os-sandbox.md) |
 | Vibex recursive harness optimization: the Propose-Probe-Compose loop, frozen meta-layer, tiered components, snapshot/proposal artifacts, or the `persistent-ppc` thinking levels | [0025 Vibex Recursive Harness Optimization](docs/adr/0025-vibex-recursive-harness-optimization.md) |
+| File-based PPC loop: harness as file tree, fresh-process probes, LLM judge, structural approval via `/h2:adopt`, on-disk ledger — supersedes ADR 0025's RPC model | [0026 File-Based PPC Loop](docs/adr/0026-file-based-ppc-loop.md) |
 
-Superseded records: [0003](docs/adr/0003-event-driven-agent-loop.md) → 0009; [0011](docs/adr/0011-unified-harness-backend.md) → 0002. Their paths remain for existing links.
+Superseded records: [0003](docs/adr/0003-event-driven-agent-loop.md) → 0009; [0011](docs/adr/0011-unified-harness-backend.md) → 0002; [0025](docs/adr/0025-vibex-recursive-harness-optimization.md) → 0026 (RPC model replaced by file-based model). Their paths remain for existing links.
 
 ## Cross-Surface Features
 
