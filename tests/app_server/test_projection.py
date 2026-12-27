@@ -476,11 +476,72 @@ def test_config_view_carries_each_model_compaction_threshold() -> None:
     }
 
 
-def test_config_view_offers_the_thinking_levels_the_model_accepts() -> None:
-    """*Prepare*: GLM 5.3, which always reasons, and a model with no known facts.
+def _glm_alpha_config():
+    from vibe.core.config import ModelConfig
+
+    models = [
+        ModelConfig(name="zai-glm-5-3", provider="mistral", alias="glm"),
+        ModelConfig(name="model-a", provider="mistral", alias="alpha"),
+    ]
+    return project_config_view(
+        build_test_vibe_config(models=models, active_model="glm")
+    )
+
+
+def test_config_view_offers_persistence_levels_after_the_models_own() -> None:
+    """*Prepare*: GLM 5.3 and a model with no known facts.
     *Do*: Project the config view.
-    *Assert*: GLM offers only its levels, no off; the other keeps the config's.
-    The picker used to offer off for GLM, and Core refused it.
+    *Assert*: Both models offer the persistence levels after their own.
+    """
+    config = _glm_alpha_config()
+
+    from vibe.config_values import PERSISTENCE_LEVELS
+
+    persistence = list(PERSISTENCE_LEVELS)
+    assert config.active_model.thinking_levels == ["low", "high", "max", *persistence]
+    assert {model.alias: model.thinking_levels for model in config.models} == {
+        "glm": ["low", "high", "max", *persistence],
+        "alpha": ["off", "low", "medium", "high", "max", *persistence],
+    }
+
+
+def test_config_view_carries_persistence_effort_overrides() -> None:
+    """*Prepare*: Stored per-level effort overrides.
+    *Do*: Project the config view.
+    *Assert*: The picker sees each level's override so it can mark the
+    default and preselect the stored one.
+    """
+    from vibe.core.config import ModelConfig
+
+    models = [
+        ModelConfig(name="zai-glm-5-3", provider="mistral", alias="glm"),
+        ModelConfig(name="model-a", provider="mistral", alias="alpha"),
+    ]
+    config = project_config_view(
+        build_test_vibe_config(
+            models=models,
+            active_model="glm",
+            persistent_effort="max",
+            freehand_effort="",
+        )
+    )
+
+    # The overrides ride on the active model's view: the thinking picker
+    # renders its Persistent rows from them. Other models report none.
+    assert config.active_model.alias == "glm"
+    assert config.active_model.persistent_effort == "max"
+    assert config.active_model.freehand_effort == ""
+    alpha = next(m for m in config.models if m.alias == "alpha")
+    assert alpha.persistent_effort == ""
+    assert alpha.freehand_effort == ""
+
+
+def test_config_view_shows_the_persistence_level_with_its_live_effort() -> None:
+    """*Prepare*: A persistence level active, an effort change mid-session
+    (the persistence process rewrites the model's thinking).
+    *Do*: Project the config view.
+    *Assert*: The status line's level is followed by the effort it runs
+    at, and follows the effort when it changes.
     """
     from vibe.core.config import ModelConfig
 
@@ -489,15 +550,30 @@ def test_config_view_offers_the_thinking_levels_the_model_accepts() -> None:
         ModelConfig(name="model-a", provider="mistral", alias="alpha"),
     ]
 
-    config = project_config_view(
-        build_test_vibe_config(models=models, active_model="glm")
-    )
+    def view(**extra: object) -> Any:
+        return project_config_view(
+            build_test_vibe_config(
+                models=models,
+                active_model="glm",
+                **extra,  # type: ignore[arg-type]
+            )
+        ).active_model.thinking
 
-    assert config.active_model.thinking_levels == ["low", "high", "max"]
-    assert {model.alias: model.thinking_levels for model in config.models} == {
-        "glm": ["low", "high", "max"],
-        "alpha": ["off", "low", "medium", "high", "max"],
-    }
+    # Without a level the status line is the plain effort.
+    plain = view()
+    assert plain and "persistent" not in plain
+
+    assert view(persistence_level="persistent") == f"persistent, {plain}"
+    assert (
+        view(persistence_level="persistent-freehand") == f"persistent-freehand, {plain}"
+    )
+    # The composed display must never leak into the picker's level list.
+    levels = project_config_view(
+        build_test_vibe_config(
+            models=models, active_model="glm", persistence_level="persistent"
+        )
+    ).active_model.thinking_levels
+    assert not any("," in level for level in levels)
 
 
 @pytest.mark.parametrize(
@@ -546,9 +622,11 @@ def test_config_view_reports_a_listed_default_when_the_facts_do_not_compile(
     route facts fail to compile.
     *Do*: Project the config view.
     *Assert*: It still reports the level its sessions start on, high, among the
-    levels it lists, and offers no off it does not have.
+    levels it lists — its own first, then the persistence levels — and offers
+    no off it does not have.
     """
     from vibe.app_server import _completion_facts
+    from vibe.config_values import PERSISTENCE_LEVELS
     from vibe.core.config import ModelConfig
 
     def refuse(*_args: object, **_kwargs: object) -> None:
@@ -569,7 +647,12 @@ def test_config_view_reports_a_listed_default_when_the_facts_do_not_compile(
     )
 
     assert config.active_model.thinking == "high"
-    assert config.active_model.thinking_levels == ["low", "medium", "high"]
+    assert config.active_model.thinking_levels == [
+        "low",
+        "medium",
+        "high",
+        *PERSISTENCE_LEVELS,
+    ]
 
 
 def test_config_view_default_alias_never_follows_the_active_model() -> None:

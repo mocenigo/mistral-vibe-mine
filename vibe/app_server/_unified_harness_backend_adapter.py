@@ -1236,6 +1236,14 @@ from vibe.app_server.web_tools import (
     run_web_search,
     suppress_open_url_in_selection,
 )
+from vibe.config_values import (
+    PERSISTENCE_LEVEL_DEFAULT_EFFORTS,
+    PERSISTENCE_LEVEL_EFFORT_KEYS,
+    PERSISTENCE_LEVEL_PROMPTS,
+    PERSISTENCE_LEVELS,
+    is_persistence_level,
+    persistence_effort_for,
+)
 from vibe.core.agents.manager import (
     FALLBACK_POLICIES,
     AgentManager,
@@ -1459,6 +1467,45 @@ _MODEL_SUPPLIED_PLACEHOLDERS: dict[str, tuple[str, JsonValue]] = {
         {"questions": [{"question": "?", "options": [{"label": "a"}, {"label": "b"}]}]},
     ),
 }
+
+
+def _persistence_pick_effort(config: object, level: str, requested: str | None) -> str:
+    """The effort a persistence-level pick runs at: the picker's ←→ choice first,
+    then the stored override, then the level's default — clamped to the
+    levels the active model accepts.
+    """
+    stored = getattr(config, PERSISTENCE_LEVEL_EFFORT_KEYS[level], "") or ""
+    try:
+        model = config.get_active_model()  # type: ignore[attr-defined]
+    except Exception:
+        model = None
+    model_levels = list(getattr(model, "thinking_levels", []) or []) if model else []
+    model_thinking = (getattr(model, "thinking", "") or "") if model else ""
+    return persistence_effort_for(
+        level, requested, stored, model_levels, model_thinking
+    )
+
+
+def _persistence_model_effort_ops(
+    config: object, effort: str, target_layer: str
+) -> list[ConfigWriteOpWire]:
+    """Set the effort on the active model: the persistence process decides
+    this, not a pre-set base level. Empty when no model is resolvable.
+    """
+    try:
+        active_model = config.get_active_model()  # type: ignore[attr-defined]
+        from vibe.app_server._config_paths import model_thinking_path
+
+        return [
+            ConfigWriteOpWire(
+                op="set",
+                path=model_thinking_path(active_model.alias),
+                value=effort,
+                target_layer=target_layer,
+            )
+        ]
+    except Exception:
+        return []
 
 
 def releasable_callback(raw_callback: Mapping[str, object]) -> bool:
@@ -17828,6 +17875,11 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         """
         self._require_session(params.session_id)
         if params.reasoning_effort is not None:
+            # Persistence levels are intercepted here: they select a system
+            # prompt variant, not an effort. Persistence works independently
+            # of thinking level — no pre-set base required.
+            if is_persistence_level(params.reasoning_effort):
+                return await self._write_persistence_level(params)
             # As the config saves it, so checks against the saved level match.
             level = standard_thinking_level(params.reasoning_effort)
             if not level:
@@ -17835,6 +17887,13 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     ProtocolErrorCode.INVALID_PARAMS, "The thinking level is blank"
                 )
             params = params.model_copy(update={"reasoning_effort": level})
+
+            # Clear persistence state when switching to a standard effort level.
+            config = self._context.config_orchestrator.config
+            if getattr(config, "persistence_level", ""):
+                await self._clear_persistence_level(
+                    params.session_id, params.session_only
+                )
         if params.model_alias:
             await self._wait_for_model_to_arrive(params.model_alias)
             # A catalog alias picks its model, which the session then records.
@@ -17866,6 +17925,156 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         if params.session_only:
             return await self._write_session_model_config(params)
         return await self._write_default_model_config(params)
+
+    def _persistence_target_layer(self, session_only: bool) -> str:
+        """The layer a persistence pick writes to: the session's overrides
+        layer, or the default writable layer when the pick also becomes the
+        user's default.
+        """
+        if session_only:
+            return OverridesLayer.NAME
+        return self._context.config_orchestrator.writable_layer_name
+
+    async def _write_persistence_level(
+        self, params: ModelConfigWriteParams
+    ) -> SessionBackendResult[ConfigWriteResponse]:
+        """Handle a persistence level selection.
+
+        Persistence levels are prompt variations, not effort levels. They appear
+        in the thinking picker alongside standard effort levels, and each
+        runs at a mandated effort — ``high`` for persistent, ``medium``
+        for persistent-freehand — which the picker's ←→ override can replace.
+        PPC (harness optimization) is NOT a thinking level — it has its own
+        /h2 slash commands per ADR 0026.
+        """
+        level = params.reasoning_effort
+        if level is None:
+            raise SessionBackendError(
+                ProtocolErrorCode.INVALID_PARAMS, "Persistence level is required"
+            )
+        if level not in PERSISTENCE_LEVELS:
+            raise SessionBackendError(
+                ProtocolErrorCode.INVALID_PARAMS, f"Unknown persistence level: {level}"
+            )
+
+        config = self._context.config_orchestrator.config
+        prompt_id = PERSISTENCE_LEVEL_PROMPTS[level]
+        effort_key = PERSISTENCE_LEVEL_EFFORT_KEYS[level]
+        effort = _persistence_pick_effort(
+            config, level, params.persistence_level_effort
+        )
+        target_layer = self._persistence_target_layer(params.session_only)
+
+        ops = [
+            ConfigWriteOpWire(
+                op="set",
+                path="/system_prompt_id",
+                value=prompt_id,
+                target_layer=target_layer,
+            ),
+            ConfigWriteOpWire(
+                op="set",
+                path="/persistence_level",
+                value=level,
+                target_layer=target_layer,
+            ),
+        ]
+        # A picker's ←→ choice stores the level's effort override: "" when
+        # the pick is the level's default, the clamped effort otherwise. A
+        # pick without the field keeps whatever override is stored.
+        if params.persistence_level_effort is not None:
+            ops.append(
+                ConfigWriteOpWire(
+                    op="set",
+                    path=f"/{effort_key}",
+                    value=""
+                    if effort == PERSISTENCE_LEVEL_DEFAULT_EFFORTS[level]
+                    else effort,
+                    target_layer=target_layer,
+                )
+            )
+        # Dynamically set the effort level on the active model.
+        # The persistence process decides this, not a pre-set base level.
+        ops.extend(_persistence_model_effort_ops(config, effort, target_layer))
+
+        from vibe.app_server._config_write import config_write_ops_to_patches
+
+        patches = config_write_ops_to_patches(
+            config, ops, sparse_override_model_aliases=set()
+        )
+
+        try:
+            failures = await self._context.config_orchestrator.apply_patch(
+                patches, reason=f"persistence level: {level}"
+            )
+            if failures:
+                raise SessionBackendError(
+                    ProtocolErrorCode.INVALID_PARAMS,
+                    f"Failed to apply persistence level: {failures[0]}",
+                )
+        except SessionBackendError:
+            raise
+        except Exception as exc:
+            raise SessionBackendError(
+                ProtocolErrorCode.INVALID_PARAMS,
+                f"Failed to apply persistence level: {exc}",
+            ) from exc
+
+        # Telemetry: persistence level selected
+        try:
+            self._telemetry.send_persistence_level_selected(
+                level=level, prompt_id=prompt_id, effort=effort
+            )
+        except Exception:
+            pass
+
+        await self._apply_written_config()
+
+        from vibe.app_server.protocol import ConfigWriteResponse
+
+        return SessionBackendResult(
+            response=ConfigWriteResponse(
+                runtime=self._runtime, status=self._mutation_status()
+            )
+        )
+
+    async def _clear_persistence_level(
+        self, session_id: str, session_only: bool
+    ) -> None:
+        """Clear persistence state when switching to a standard effort level.
+
+        Uses `remove` ops (not `set` with defaults) so the user's original
+        values from config.toml are revealed, not overwritten.
+        """
+        config = self._context.config_orchestrator.config
+        target_layer = self._persistence_target_layer(session_only)
+
+        ops = [
+            ConfigWriteOpWire(
+                op="remove", path="/system_prompt_id", target_layer=target_layer
+            ),
+            ConfigWriteOpWire(
+                op="remove", path="/persistence_level", target_layer=target_layer
+            ),
+            ConfigWriteOpWire(
+                op="remove", path="/persistent_effort", target_layer=target_layer
+            ),
+            ConfigWriteOpWire(
+                op="remove", path="/freehand_effort", target_layer=target_layer
+            ),
+        ]
+
+        from vibe.app_server._config_write import config_write_ops_to_patches
+
+        patches = config_write_ops_to_patches(
+            config, ops, sparse_override_model_aliases=set()
+        )
+        try:
+            await self._context.config_orchestrator.apply_patch(
+                patches, reason="clear persistence level"
+            )
+        except Exception:
+            pass  # Best-effort cleanup; the standard level write proceeds anyway
 
     async def _write_default_model_config(
         self, params: ModelConfigWriteParams

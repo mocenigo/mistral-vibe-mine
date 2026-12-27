@@ -865,6 +865,8 @@ mod theme_detection;
 mod theme_scrollbar;
 #[path = "units/thinking_picker.rs"]
 mod thinking_picker;
+#[path = "units/thinking_picker_persistence.rs"]
+mod thinking_picker_persistence;
 #[path = "units/todo_sidebar_close.rs"]
 mod todo_sidebar_close;
 #[path = "units/toggle_scroll.rs"]

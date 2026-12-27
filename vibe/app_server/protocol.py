@@ -2639,6 +2639,10 @@ class ModelConfigWriteParams(ProtocolModel):
     session_id: str
     model_alias: str | None = None
     reasoning_effort: str | None = None
+    # The effort a persistence level should run at, chosen with arrows in the
+    # thinking picker. None keeps the level's stored override (or its
+    # default); "" means back to the default.
+    persistence_level_effort: str | None = None
     # Otherwise the pick also becomes the user's default, as a picker's does.
     session_only: bool = False
 

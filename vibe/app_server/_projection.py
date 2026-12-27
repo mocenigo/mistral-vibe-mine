@@ -120,6 +120,12 @@ def project_config_view(
             source=sources.get(active_model.alias),
             route_facts=active_facts,
             missing_api_key=_missing_api_key(config, active_model),
+            # The persistence levels' effort overrides ride on the active model's
+            # view: the thinking picker renders its Persistent rows from them.
+            persistence_efforts=(
+                getattr(config, "persistent_effort", "") or "",
+                getattr(config, "freehand_effort", "") or "",
+            ),
         ),
         active_model_pinned=active_model_pinned,
         images_supported=active_model.supports_images or describable,
@@ -249,6 +255,23 @@ def _route_facts(
         ModelFactsError,
         compile_agent_route_facts,
     )
+    from vibe.config_values import append_persistence_levels, is_persistence_level
+
+    # When a persistence level is active, the status line shows the
+    # level with the effort it runs at ("persistent, high"), so an effort
+    # the persistence process changes stays visible. The effort sent to
+    # the model provider is unchanged — this is display-only; the picker
+    # strips the ", effort" suffix to match rows.
+    persistence_display = (
+        config.persistence_level
+        if is_persistence_level(config.persistence_level)
+        else None
+    )
+
+    def display(effort: str) -> str:
+        if not persistence_display:
+            return effort
+        return f"{persistence_display}, {effort}" if effort else persistence_display
 
     try:
         facts = compile_agent_route_facts(
@@ -259,11 +282,15 @@ def _route_facts(
         levels = list(model.thinking_levels)
         if thinking not in levels:
             levels.append(thinking)
-        return _RouteFacts(model.auto_compact_threshold, thinking, levels)
+        levels = append_persistence_levels(levels)
+        return _RouteFacts(model.auto_compact_threshold, display(thinking), levels)
+    # Add PERSISTENCE_LEVELS at the projection layer (picker display only).
+    # They are NOT in route facts sent to the model provider.
+    picker_levels = append_persistence_levels(list(facts.thinking_levels))
     return _RouteFacts(
         facts.compaction_threshold,
-        facts.thinking,
-        list(facts.thinking_levels),
+        display(facts.thinking),
+        picker_levels,
         facts.threshold_warning,
     )
 
@@ -275,6 +302,7 @@ def _project_model_config(
     source: ModelSource | None,
     route_facts: _RouteFacts,
     missing_api_key: MissingApiKeyView | None = None,
+    persistence_efforts: tuple[str, str] = ("", ""),
 ) -> ModelConfigView:
     compaction_threshold, thinking, thinking_levels, _ = route_facts
     image_delivery: Literal["native", "resource_link"] | None = None
@@ -300,6 +328,8 @@ def _project_model_config(
         ),
         missing_api_key=missing_api_key,
         cost_budget_available=ModelRates.of(model).priced,
+        persistent_effort=persistence_efforts[0],
+        freehand_effort=persistence_efforts[1],
     )
 
 

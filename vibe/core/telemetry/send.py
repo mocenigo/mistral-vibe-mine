@@ -997,3 +997,14 @@ class TelemetryClient:  # noqa: PLR0904 - one typed send_* method per event
         if hours_since_last_refresh is not None:
             payload["hours_since_last_refresh"] = hours_since_last_refresh
         self.send_telemetry_event("vibe.oidc_refresh.rejected", payload)
+
+    # ─── Persistence levels ──────────────────────────────────────────────
+
+    def send_persistence_level_selected(
+        self, *, level: str, prompt_id: str, effort: str
+    ) -> None:
+        """A persistence level was selected in the thinking picker."""
+        self.send_telemetry_event(
+            "vibe.persistence_level.selected",
+            {"level": level, "prompt_id": prompt_id, "effort": effort},
+        )

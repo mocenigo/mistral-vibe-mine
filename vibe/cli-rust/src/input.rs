@@ -652,12 +652,15 @@ pub fn handle_model_key(app: &mut App, client: &Arc<Client>, key: KeyEvent) {
 }
 
 /// The `/thinking` picker owns keys: arrows/jk navigate, Enter commits to
-/// `enter_scope`, `s` keeps the level for this session only, Esc cancels.
+/// `enter_scope`, `s` keeps the level for this session only, ←→ retunes a
+/// Persistence level's effort, Esc cancels.
 pub fn handle_thinking_key(app: &mut App, client: &Arc<Client>, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => thinking_picker::cancel(app),
         KeyCode::Up | KeyCode::Char('k') => thinking_picker::navigate(app, false),
         KeyCode::Down | KeyCode::Char('j') => thinking_picker::navigate(app, true),
+        KeyCode::Left => thinking_picker::cycle_effort(app, false),
+        KeyCode::Right => thinking_picker::cycle_effort(app, true),
         KeyCode::Enter => {
             let scope = thinking_picker::enter_scope(app);
             thinking_picker::select(app, client, scope);

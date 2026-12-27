@@ -159,6 +159,12 @@ pub struct ModelView {
     /// The model has configured prices, so a goal can have a cost budget.
     /// Absent on an older server, which has no cost budget either (ADR 0014).
     pub cost_budget_available: bool,
+    /// The persistence levels' effort overrides ("" = the level's
+    /// default), carried by the active model for the thinking picker.
+    #[serde(deserialize_with = "crate::utils::json::null_default")]
+    pub persistent_effort: String,
+    #[serde(deserialize_with = "crate::utils::json::null_default")]
+    pub freehand_effort: String,
 }
 
 /// A model's unresolved provider key: the provider `setup/store-credential` names and its env var.

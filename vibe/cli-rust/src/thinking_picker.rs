@@ -44,8 +44,86 @@ impl Default for ThinkingPicker {
             // Skew-safe default until the server sends the model's set.
             levels: THINKING_LEVELS.iter().map(|it| it.to_string()).collect(),
             model_pick: None,
+            persistence_efforts: Default::default(),
         }
     }
+}
+
+/// The persistence levels and the effort each mandates by default:
+/// mirrors the server's `_write_persistence_level` map.
+pub const PERSISTENCE_LEVELS: [(&str, &str); 2] =
+    [("persistent", "high"), ("persistent-freehand", "medium")];
+
+/// Whether `level` names a persistence level.
+pub fn is_persistence_level(level: &str) -> bool {
+    PERSISTENCE_LEVELS.iter().any(|(name, _)| *name == level)
+}
+
+/// The level a wire `thinking` names: a status line carries the persistence
+/// level with its live effort ("persistent, high"); rows match the level.
+pub fn bare_level(level: &str) -> &str {
+    level.split(',').next().unwrap_or(level)
+}
+
+/// The effort a persistence row shows: its cycled or stored value, else its default.
+fn row_effort(app: &App, level: &str) -> String {
+    app.thinking_picker
+        .persistence_efforts
+        .get(level)
+        .filter(|effort| !effort.is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            PERSISTENCE_LEVELS
+                .iter()
+                .find(|(name, _)| *name == level)
+                .map_or(String::new(), |(_, default)| (*default).to_owned())
+        })
+}
+
+/// Whether the effort shown on a persistence row is the level's default.
+pub fn is_default_effort(app: &App, level: &str) -> bool {
+    let Some((_, default)) = PERSISTENCE_LEVELS.iter().find(|(name, _)| *name == level) else {
+        return false;
+    };
+    row_effort(app, level) == *default
+}
+
+/// The effort a persistence level row shows, and whether it is the level's default:
+/// the picker renders `[effort]` and `(default)` from this.
+pub fn persistence_row_effort(app: &App, level: &str) -> (String, bool) {
+    (row_effort(app, level), is_default_effort(app, level))
+}
+
+/// Whether the highlighted row is a persistence level.
+pub fn on_persistence_row(app: &App) -> bool {
+    is_persistence_level(selected_level(app))
+}
+
+/// ←/→ on a persistence row: cycle its effort through the model's own levels.
+pub fn cycle_effort(app: &mut App, right: bool) {
+    let level = selected_level(app).to_owned();
+    if !is_persistence_level(&level) {
+        return;
+    }
+    let standard: Vec<&str> = app
+        .thinking_picker
+        .levels
+        .iter()
+        .map(String::as_str)
+        .filter(|it| !is_persistence_level(it))
+        .collect();
+    if standard.is_empty() {
+        return;
+    }
+    let current = row_effort(app, &level);
+    let index = standard.iter().position(|it| *it == current).unwrap_or(0);
+    let next = match right {
+        true => (index + 1) % standard.len(),
+        false => (index + standard.len().saturating_sub(1)) % standard.len(),
+    };
+    app.thinking_picker
+        .persistence_efforts
+        .insert(level, standard[next].to_owned());
 }
 
 /// A committed selection's server answer, applied on the main thread.
@@ -149,6 +227,10 @@ fn show_active_model(app: &mut App) {
 /// Commit the highlighted level, with the chained `/model` pick if any.
 pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
     let level = selected_level(app).to_owned();
+    // A persistence level carries the effort its row shows: ←→'s choice, sent so
+    // the server writes it as the level's override.
+    let persistence_effort =
+        is_persistence_level(&level).then(|| row_effort(app, &level).to_owned());
     app.thinking_picker.open = false;
     let pick = app.thinking_picker.model_pick.take();
     let target = match &pick {
@@ -161,7 +243,12 @@ pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
         let path = format!("/models/{}/thinking", escape_json_pointer(&target));
         ops.extend(config_write::pick_ops(&path, &level, scope));
     }
-    let writes = model_writes(pick.as_ref(), thinking, scope);
+    let writes = model_writes(
+        pick.as_ref(),
+        thinking,
+        persistence_effort.as_deref(),
+        scope,
+    );
     let selections = model_selection::picks(app, pick.as_ref(), Some(&level));
     let reason = match &pick {
         Some(_) => "app-server config update",
@@ -172,7 +259,7 @@ pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
 
 /// Commit a `/model` pick without a thinking level (its model is unresolved).
 pub fn commit_model(app: &mut App, client: &Arc<Client>, pick: &ModelPick) {
-    let writes = model_writes(Some(pick), None, pick.scope);
+    let writes = model_writes(Some(pick), None, None, pick.scope);
     let selections = model_selection::picks(app, Some(pick), None);
     let reason = "app-server config update";
     commit(app, client, (model_ops(pick), writes), reason, selections);
@@ -214,7 +301,29 @@ pub fn apply_runtime(app: &mut App, response: &Value) {
         return;
     };
     if let Some(level) = model.thinking {
-        app.thinking_picker.current_level = level;
+        app.thinking_picker.current_level = bare_level(&level).to_owned();
+    }
+    // The persistence rows' efforts come from the server with the rest of the
+    // model's set — but only while the picker is closed: a runtime push must
+    // not undo the user's ←→ cycling before Enter saves it.
+    if !app.thinking_picker.open {
+        for (level, effort) in [
+            ("persistent", model.persistent_effort.clone()),
+            ("persistent-freehand", model.freehand_effort.clone()),
+        ] {
+            // Empty means the level's default: the row derives it, the map
+            // keeps only real overrides.
+            match effort.is_empty() {
+                true => {
+                    app.thinking_picker.persistence_efforts.remove(level);
+                }
+                false => {
+                    app.thinking_picker
+                        .persistence_efforts
+                        .insert(level.to_owned(), effort);
+                }
+            }
+        }
     }
     let levels = model.thinking_levels;
     // An absent or empty array keeps the previous set (defensive only: the
