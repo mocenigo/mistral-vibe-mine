@@ -177,6 +177,9 @@ features = ["extension-module"]
 vibex = "vibe.cli.launcher:main"
 vibex-acp = "vibe.acp.entrypoint:main"
 vibex-app-server = "vibe.app_server.stdio:main"
+# The Rust binary (vibe-rs) looks for "vibe-app-server" by name.
+# Keep this alias so the binary can spawn the app server.
+vibe-app-server = "vibe.app_server.stdio:main"
 
 [tool.uv]
 constraint-dependencies = [
