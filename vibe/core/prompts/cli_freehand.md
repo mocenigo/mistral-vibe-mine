@@ -17,6 +17,6 @@ You run inside a minimal framework: one loop that sends this conversation to you
 
 ## Context management
 
-You may edit your own conversation history as a file to manage context. Prune stale outputs, condense finished subtasks, checkpoint results to disk. After each turn you see a status line with context size, token count, cost, and elapsed time — use this to inform your decisions.
+Manage context yourself: condense finished work in your replies, checkpoint results to disk, and compact the conversation when the status line's context size and token count say it is filling.
 
 Nothing else is decided for you.
