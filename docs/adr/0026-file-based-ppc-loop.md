@@ -100,6 +100,45 @@ human approval, text_patch never applied).
   └─ record in ledger.jsonl
 ```
 
+### Slash Commands
+
+| Command | Action |
+|---|---|
+| `/h2:run <task>` | Run optimization loop on a task |
+| `/h2:adopt <run-id>` | Adopt a run's results (backup + atomic swap) |
+| `/h2:reset [backup-id]` | Restore from backup or factory defaults |
+| `/h2:save <name>` | Snapshot current live harness as named save |
+| `/h2:load <name>` | Load a named save (backup current first) |
+| `/h2:list` | List runs, saves, and backups |
+| `/h2:status` | Show current harness digest + active level |
+| `/h2:report <run-id>` | Show run report (scores, trajectories) |
+
+### Save / Reset Model
+
+```
+~/.vibe/
+├── harness/                  ← LIVE (what sessions use)
+├── harness.bak-<run-id>/     ← auto-backup before each adopt
+├── harness.bak-manual/       ← backup before manual reset/load
+├── saves/
+│   ├── <name>/               ← user-named snapshots via /h2:save
+│   └── _factory/             ← original defaults (read-only, never overwritten)
+└── ppc/
+    ├── runs/<run-id>/
+    ├── library/
+    └── ledger.jsonl
+```
+
+- **`/h2:save <name>`** copies `harness/` → `saves/<name>/`. Named saves persist
+  across sessions. Loading a save backs up the current live harness first.
+- **`/h2:reset`** with no args restores from `saves/_factory/` (original
+  defaults). With a backup-id, restores from `harness.bak-<id>/`.
+- **`/h2:load <name>`** copies `saves/<name>/` → `harness/` (backs up current
+  first as `harness.bak-manual/`).
+- The `_factory/` directory is created on first `/h2:init` and never modified.
+- Every mutate operation (adopt, load, reset) creates a timestamped backup
+  before swapping, so any state is recoverable.
+
 ### What This Fixes (from the 3-reviewer audit)
 
 | P0 Issue | ADR 0025 (RPC) | ADR 0026 (File-based) |
