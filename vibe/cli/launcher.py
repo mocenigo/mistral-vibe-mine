@@ -15,6 +15,19 @@ else:
     _BIN_NAME = "vibe-rs"
     _APP_SERVER_SCRIPT = "vibe-app-server"
 
+
+def _app_server_script_for(invocation: str) -> str:
+    """Pick the app-server binary name matching the invocation.
+
+    vibex uses vibex-app-server so process listings clearly distinguish
+    vibex servers from original vibe servers.
+    """
+    base = Path(_APP_SERVER_SCRIPT).stem
+    suffix = Path(_APP_SERVER_SCRIPT).suffix
+    if "vibex" in invocation:
+        return f"vibex-app-server{suffix}"
+    return _APP_SERVER_SCRIPT
+
 # vibe/
 #   _bin/                <-- Exists if the Rust CLI is bundled in the wheel.
 #     vibe-rs(.exe)
@@ -175,8 +188,14 @@ def _app_server_env(
     if app_server_cmd is not None:
         return {"VIBE_APP_SERVER_CMD": shlex.join(app_server_cmd)}
     if bundled:
-        # Wheel install: point the Rust client at the installed vibe-app-server.
-        script = Path(sys.argv[0]).resolve().parent / _APP_SERVER_SCRIPT
+        # Wheel install: point the Rust client at the installed app server.
+        # Use vibex-app-server when invoked as vibex for clear process lists.
+        invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
+        script_name = _app_server_script_for(invocation)
+        script = Path(sys.argv[0]).resolve().parent / script_name
+        # Fall back to vibe-app-server if vibex-app-server doesn't exist.
+        if not script.exists():
+            script = Path(sys.argv[0]).resolve().parent / _APP_SERVER_SCRIPT
         return {"VIBE_APP_SERVER_BIN": str(script)}
     # Source checkout: the Makefile's command, if any, runs from the project root.
     selected = {"VIBE_APP_SERVER_CWD": str(_PROJECT_ROOT)}
