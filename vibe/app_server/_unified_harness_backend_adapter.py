@@ -17922,9 +17922,19 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
 
+        target_layer = (
+            OverridesLayer.NAME if params.session_only else orchestrator.writable_layer_name
+        )
+
         ops = [
-            ConfigWriteOpWire(op="set", path="/system_prompt_id", value=prompt_id),
-            ConfigWriteOpWire(op="set", path="/vibex_level", value=level),
+            ConfigWriteOpWire(
+                op="set", path="/system_prompt_id", value=prompt_id,
+                target_layer=target_layer,
+            ),
+            ConfigWriteOpWire(
+                op="set", path="/vibex_level", value=level,
+                target_layer=target_layer,
+            ),
         ]
 
         # Dynamically set the effort level on the active model.
@@ -17936,13 +17946,10 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 op="set",
                 path=model_thinking_path(active_model.alias),
                 value=effort,
+                target_layer=target_layer,
             ))
         except Exception:
             pass
-
-        target_layer = (
-            OverridesLayer.NAME if params.session_only else orchestrator.writable_layer_name
-        )
 
         from vibe.app_server._config_write import config_write_ops_to_patches
 
@@ -17953,11 +17960,17 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         )
 
         try:
-            await orchestrator.apply_patches(
+            failures = await orchestrator.apply_patch(
                 patches,
-                target_layer_name=target_layer,
                 reason=f"vibex level: {level}",
             )
+            if failures:
+                raise SessionBackendError(
+                    ProtocolErrorCode.INVALID_PARAMS,
+                    f"Failed to apply Vibex level: {failures[0]}",
+                )
+        except SessionBackendError:
+            raise
         except Exception as exc:
             raise SessionBackendError(
                 ProtocolErrorCode.INVALID_PARAMS,
@@ -17987,14 +18000,20 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
 
-        ops = [
-            ConfigWriteOpWire(op="set", path="/system_prompt_id", value="cli"),
-            ConfigWriteOpWire(op="set", path="/vibex_level", value=""),
-        ]
-
         target_layer = (
             OverridesLayer.NAME if session_only else orchestrator.writable_layer_name
         )
+
+        ops = [
+            ConfigWriteOpWire(
+                op="set", path="/system_prompt_id", value="cli",
+                target_layer=target_layer,
+            ),
+            ConfigWriteOpWire(
+                op="set", path="/vibex_level", value="",
+                target_layer=target_layer,
+            ),
+        ]
 
         from vibe.app_server._config_write import config_write_ops_to_patches
 
@@ -18002,8 +18021,8 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             config, ops, sparse_override_model_aliases=set()
         )
         try:
-            await orchestrator.apply_patches(
-                patches, target_layer_name=target_layer, reason="clear vibex level"
+            await orchestrator.apply_patch(
+                patches, reason="clear vibex level"
             )
         except Exception:
             pass  # Best-effort cleanup; the standard level write proceeds anyway
