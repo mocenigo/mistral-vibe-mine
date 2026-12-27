@@ -64,6 +64,11 @@ class ModelConfigView(ProtocolModel):
     # configured price, the rule ``goal/set`` enforces. Absent from an older
     # server, which also has no cost budget (ADR 0014): clients read it as false.
     cost_budget_available: bool = False
+    # The Vibex persistence levels' effort overrides ("" = the level's
+    # default): only the active model carries them, for the picker's
+    # Persistent rows.
+    vibex_persistent_effort: str = ""
+    vibex_freehand_effort: str = ""
 
 
 class TranscribeModelConfigView(ProtocolModel):

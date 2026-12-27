@@ -16,15 +16,70 @@ THINKING_LEVELS: tuple[str, ...] = ("off", "low", "medium", "high", "xhigh", "ma
 # slash commands per ADR 0026.
 VIBEX_LEVEL_PERSISTENT = "persistent"
 VIBEX_LEVEL_FREEHAND = "persistent-freehand"
-VIBEX_LEVELS: tuple[str, ...] = (
-    VIBEX_LEVEL_PERSISTENT,
-    VIBEX_LEVEL_FREEHAND,
-)
+VIBEX_LEVELS: tuple[str, ...] = (VIBEX_LEVEL_PERSISTENT, VIBEX_LEVEL_FREEHAND)
 
 
 def is_vibex_level(level: str) -> bool:
     """Whether a thinking picker value is a Vibex mode selector."""
     return level in VIBEX_LEVELS
+
+
+# The effort each Vibex level mandates when the user has not overridden it.
+VIBEX_LEVEL_DEFAULT_EFFORTS: dict[str, str] = {
+    VIBEX_LEVEL_PERSISTENT: "high",
+    VIBEX_LEVEL_FREEHAND: "medium",
+}
+
+# The config key holding each level's effort override ("" = the default).
+VIBEX_LEVEL_EFFORT_KEYS: dict[str, str] = {
+    VIBEX_LEVEL_PERSISTENT: "vibex_persistent_effort",
+    VIBEX_LEVEL_FREEHAND: "vibex_freehand_effort",
+}
+
+# The system prompt each level selects.
+VIBEX_LEVEL_PROMPTS: dict[str, str] = {
+    VIBEX_LEVEL_PERSISTENT: "cli_autonomous",
+    VIBEX_LEVEL_FREEHAND: "cli_freehand",
+}
+
+
+def append_vibex_levels(levels: list[str]) -> list[str]:
+    """A picker's level list with the Vibex levels appended, unsorted inputs
+    aside: the projection calls this in one place instead of three.
+    """
+    return [*levels, *(v for v in VIBEX_LEVELS if v not in levels)]
+
+
+def vibex_effort_for(
+    level: str,
+    requested: str | None,
+    stored: str,
+    model_levels: list[str],
+    model_thinking: str = "",
+) -> str:
+    """The effort a Vibex level runs at: the picker's ←→ choice first, then
+    the stored override, then the level's default — clamped to the model's
+    own levels, so an unsupported effort can never 400 a later call.
+    """
+    effort = (requested if requested is not None else stored) or VIBEX_LEVEL_DEFAULT_EFFORTS[level]
+    if model_levels and effort not in model_levels:
+        effort = next(
+            (candidate for candidate in (model_thinking, "high", "max", "low") if candidate in model_levels),
+            model_levels[0],
+        )
+    return effort
+
+
+def cli_name() -> str:
+    """The command the user runs this binary as: vibex in the fork, else vibe.
+
+    For messages that tell the user what to type next (sign-in remedies,
+    resume hints). Read at call time, not import time, so the value is right
+    however the process was started.
+    """
+    import os
+
+    return "vibex" if os.environ.get("VIBEX_MODE") == "1" else "vibe"
 
 
 # Off, a standard level, or a level of a model's own that its `thinking_levels`

@@ -3,8 +3,9 @@
 
 use ratatui::layout::Rect;
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
-use super::theme::on_bg;
+use super::theme::{self, on_bg};
 use super::{hint_line, list_cursor, popup_box};
 use crate::app::App;
 use crate::config_write::Scope;
@@ -49,10 +50,31 @@ const SESSION_HINTS: &[Hint] = &[
     hints::CANCEL,
 ];
 
+/// The same footers with the Vibex rows' ←→ retune added.
+const PICK_HINTS_VIBEX: &[Hint] = &[
+    hints::NAVIGATE,
+    (key::LEFT_RIGHT, action::CHANGE_EFFORT),
+    (key::ENTER, action::SAVE),
+    ("s", action::SESSION_ONLY),
+    hints::CANCEL,
+];
+
+const SESSION_HINTS_VIBEX: &[Hint] = &[
+    hints::NAVIGATE,
+    (key::LEFT_RIGHT, action::CHANGE_EFFORT),
+    (key::ENTER_S, action::SESSION_ONLY),
+    hints::CANCEL,
+];
+
 fn hints(app: &App) -> &'static [Hint] {
-    match crate::thinking_picker::enter_scope(app) {
-        Scope::Saved => hint_line::PICK_HINTS,
-        Scope::Session => SESSION_HINTS,
+    match (
+        crate::thinking_picker::on_vibex_row(app),
+        crate::thinking_picker::enter_scope(app),
+    ) {
+        (true, Scope::Saved) => PICK_HINTS_VIBEX,
+        (true, Scope::Session) => SESSION_HINTS_VIBEX,
+        (false, Scope::Saved) => hint_line::PICK_HINTS,
+        (false, Scope::Session) => SESSION_HINTS,
     }
 }
 
@@ -63,5 +85,18 @@ fn draw_option(app: &App, f: &mut Frame, bx: u16, y: u16, w: u16, i: usize) {
     let (_, name_style, _) = list_cursor::marked_row(f, row, is_hl, current);
     let label = app.thinking_picker.levels[i].as_str();
     let display = capitalize(label);
-    f.buffer_mut().set_string(bx + 5, y, display, name_style);
+    f.buffer_mut()
+        .set_string(bx + 5, y, display.clone(), name_style);
+    // A Vibex level names the effort it will run at, and whether that is
+    // the level's default or a ←→ override.
+    if crate::thinking_picker::is_vibex_level(label) {
+        let (effort, is_default) = crate::thinking_picker::vibex_row_effort(app, label);
+        let suffix = match is_default {
+            true => format!(" [{effort}] (default)"),
+            false => format!(" [{effort}]"),
+        };
+        let x = bx + 5 + display.width() as u16;
+        f.buffer_mut()
+            .set_string(x, y, suffix, theme::muted_style());
+    }
 }

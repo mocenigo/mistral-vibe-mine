@@ -476,22 +476,25 @@ def test_config_view_carries_each_model_compaction_threshold() -> None:
     }
 
 
-def test_config_view_offers_the_thinking_levels_the_model_accepts() -> None:
-    """*Prepare*: GLM 5.3, which always reasons, and a model with no known facts.
-    *Do*: Project the config view.
-    *Assert*: GLM offers only its levels, no off; the other keeps the config's.
-    The picker used to offer off for GLM, and Core refused it.
-    """
+def _glm_alpha_config():
     from vibe.core.config import ModelConfig
 
     models = [
         ModelConfig(name="zai-glm-5-3", provider="mistral", alias="glm"),
         ModelConfig(name="model-a", provider="mistral", alias="alpha"),
     ]
-
-    config = project_config_view(
+    return project_config_view(
         build_test_vibe_config(models=models, active_model="glm")
     )
+
+
+def test_config_view_offers_vibex_levels_in_vibex_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """*Prepare*: Vibex mode on, GLM 5.3 and a model with no known facts.
+    *Do*: Project the config view.
+    *Assert*: Both models offer the Vibex levels after their own.
+    """
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    config = _glm_alpha_config()
 
     from vibe.config_values import VIBEX_LEVELS
     vibex = list(VIBEX_LEVELS)
@@ -500,6 +503,55 @@ def test_config_view_offers_the_thinking_levels_the_model_accepts() -> None:
         "glm": ["low", "high", "max", *vibex],
         "alpha": ["off", "low", "medium", "high", "max", *vibex],
     }
+
+
+def test_config_view_offers_no_vibex_levels_in_plain_vibe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """*Prepare*: Vibex mode off, the same two models.
+    *Do*: Project the config view.
+    *Assert*: The picker offers exactly the models' own levels.
+    """
+    monkeypatch.delenv("VIBEX_MODE", raising=False)
+    config = _glm_alpha_config()
+
+    assert config.active_model.thinking_levels == ["low", "high", "max"]
+    assert {model.alias: model.thinking_levels for model in config.models} == {
+        "glm": ["low", "high", "max"],
+        "alpha": ["off", "low", "medium", "high", "max"],
+    }
+
+
+def test_config_view_carries_vibex_effort_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """*Prepare*: Vibex mode on, stored per-level effort overrides.
+    *Do*: Project the config view.
+    *Assert*: The picker sees each level's override so it can mark the
+    default and preselect the stored one.
+    """
+    from vibe.core.config import ModelConfig
+
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    models = [
+        ModelConfig(name="zai-glm-5-3", provider="mistral", alias="glm"),
+        ModelConfig(name="model-a", provider="mistral", alias="alpha"),
+    ]
+    config = project_config_view(
+        build_test_vibe_config(
+            models=models,
+            active_model="glm",
+            vibex_persistent_effort="max",
+            vibex_freehand_effort="",
+        )
+    )
+
+    # The overrides ride on the active model's view: the thinking picker
+    # renders its Persistent rows from them. Other models report none.
+    assert config.active_model.alias == "glm"
+    assert config.active_model.vibex_persistent_effort == "max"
+    assert config.active_model.vibex_freehand_effort == ""
+    alpha = next(m for m in config.models if m.alias == "alpha")
+    assert alpha.vibex_persistent_effort == ""
+    assert alpha.vibex_freehand_effort == ""
 
 
 @pytest.mark.parametrize(

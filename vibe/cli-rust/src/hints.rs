@@ -60,6 +60,7 @@ pub mod action {
     pub const FULL_CHANGELOG: &str = "full changelog";
     pub const SAVE: &str = "save";
     pub const SESSION_ONLY: &str = "session only";
+    pub const CHANGE_EFFORT: &str = "change level";
     pub const UPGRADE: &str = "upgrade";
     pub const COPY_UPGRADE_LINK: &str = "copy upgrade link";
     pub const CANCEL: &str = "cancel";

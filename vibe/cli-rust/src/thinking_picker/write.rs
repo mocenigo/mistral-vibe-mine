@@ -14,6 +14,7 @@ use crate::server::Client;
 pub(super) fn model_writes(
     pick: Option<&ModelPick>,
     level: Option<&str>,
+    vibex_effort: Option<&str>,
     scope: Scope,
 ) -> Vec<(Value, String)> {
     let mut writes: Vec<(Scope, Value, String)> = Vec::new();
@@ -22,13 +23,25 @@ pub(super) fn model_writes(
         writes.push((pick.scope, json!({"modelAlias": pick.alias}), what));
     }
     if let Some(level) = level {
-        let what = format!("thinking {level}");
+        let what = match vibex_effort {
+            Some(effort) => format!("thinking {level} [{effort}]"),
+            None => format!("thinking {level}"),
+        };
         match writes.last_mut() {
             Some((same, write, label)) if *same == scope => {
                 write["reasoningEffort"] = json!(level);
+                if let Some(effort) = vibex_effort {
+                    write["vibexLevelEffort"] = json!(effort);
+                }
                 *label = format!("{label}, {what}");
             }
-            _ => writes.push((scope, json!({"reasoningEffort": level}), what)),
+            _ => {
+                let mut write = json!({"reasoningEffort": level});
+                if let Some(effort) = vibex_effort {
+                    write["vibexLevelEffort"] = json!(effort);
+                }
+                writes.push((scope, write, what));
+            }
         }
     }
     writes

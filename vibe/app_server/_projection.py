@@ -120,6 +120,12 @@ def project_config_view(
             source=sources.get(active_model.alias),
             route_facts=active_facts,
             missing_api_key=_missing_api_key(config, active_model),
+            # The Vibex levels' effort overrides ride on the active model's
+            # view: the thinking picker renders its Persistent rows from them.
+            vibex_efforts=(
+                getattr(config, "vibex_persistent_effort", "") or "",
+                getattr(config, "vibex_freehand_effort", "") or "",
+            ),
         ),
         active_model_pinned=active_model_pinned,
         images_supported=active_model.supports_images or describable,
@@ -245,17 +251,26 @@ def _route_facts(
     profile can hold reports its configured values: opening a session with it
     says why.
     """
+    import os
+
     from vibe.app_server._completion_facts import (
         ModelFactsError,
         compile_agent_route_facts,
     )
+    from vibe.config_values import append_vibex_levels, is_vibex_level
 
-    from vibe.config_values import VIBEX_LEVELS, is_vibex_level
+    # Vibex levels exist only in the vibex fork's own sessions: the picker
+    # never offers them when this server runs as plain vibe.
+    vibex_mode = os.environ.get("VIBEX_MODE") == "1"
 
     # When a vibex persistence level is active, the status line shows the
     # vibex level (e.g. "persistent") instead of the dynamic effort level.
     # The effort sent to the model provider is unchanged — this is display-only.
-    vibex_display = config.vibex_level if is_vibex_level(config.vibex_level) else None
+    vibex_display = (
+        config.vibex_level
+        if vibex_mode and is_vibex_level(config.vibex_level)
+        else None
+    )
 
     try:
         facts = compile_agent_route_facts(
@@ -266,16 +281,16 @@ def _route_facts(
         levels = list(model.thinking_levels)
         if thinking not in levels:
             levels.append(thinking)
-        levels.extend([v for v in VIBEX_LEVELS if v not in levels])
+        if vibex_mode:
+            levels = append_vibex_levels(levels)
         return _RouteFacts(
-            model.auto_compact_threshold,
-            vibex_display or thinking,
-            levels,
+            model.auto_compact_threshold, vibex_display or thinking, levels
         )
     # Add VIBEX_LEVELS at the projection layer (picker display only).
     # They are NOT in route facts sent to the model provider.
     picker_levels = list(facts.thinking_levels)
-    picker_levels.extend([v for v in VIBEX_LEVELS if v not in picker_levels])
+    if vibex_mode:
+        picker_levels = append_vibex_levels(picker_levels)
     return _RouteFacts(
         facts.compaction_threshold,
         vibex_display or facts.thinking,
@@ -291,6 +306,7 @@ def _project_model_config(
     source: ModelSource | None,
     route_facts: _RouteFacts,
     missing_api_key: MissingApiKeyView | None = None,
+    vibex_efforts: tuple[str, str] = ("", ""),
 ) -> ModelConfigView:
     compaction_threshold, thinking, thinking_levels, _ = route_facts
     image_delivery: Literal["native", "resource_link"] | None = None
@@ -316,6 +332,8 @@ def _project_model_config(
         ),
         missing_api_key=missing_api_key,
         cost_budget_available=ModelRates.of(model).priced,
+        vibex_persistent_effort=vibex_efforts[0],
+        vibex_freehand_effort=vibex_efforts[1],
     )
 
 

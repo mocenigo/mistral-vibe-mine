@@ -44,8 +44,80 @@ impl Default for ThinkingPicker {
             // Skew-safe default until the server sends the model's set.
             levels: THINKING_LEVELS.iter().map(|it| it.to_string()).collect(),
             model_pick: None,
+            vibex_efforts: Default::default(),
         }
     }
+}
+
+/// The Vibex persistence levels and the effort each mandates by default:
+/// mirrors the server's `_write_vibex_level` map.
+pub const VIBEX_LEVELS: [(&str, &str); 2] =
+    [("persistent", "high"), ("persistent-freehand", "medium")];
+
+/// Whether `level` names a Vibex persistence level.
+pub fn is_vibex_level(level: &str) -> bool {
+    VIBEX_LEVELS.iter().any(|(name, _)| *name == level)
+}
+
+/// The effort a Vibex row shows: its cycled or stored value, else its default.
+fn row_effort(app: &App, level: &str) -> String {
+    app.thinking_picker
+        .vibex_efforts
+        .get(level)
+        .filter(|effort| !effort.is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            VIBEX_LEVELS
+                .iter()
+                .find(|(name, _)| *name == level)
+                .map_or(String::new(), |(_, default)| (*default).to_owned())
+        })
+}
+
+/// Whether the effort shown on a Vibex row is the level's default.
+pub fn is_default_effort(app: &App, level: &str) -> bool {
+    let Some((_, default)) = VIBEX_LEVELS.iter().find(|(name, _)| *name == level) else {
+        return false;
+    };
+    row_effort(app, level) == *default
+}
+
+/// The effort a Vibex level row shows, and whether it is the level's default:
+/// the picker renders `[effort]` and `(default)` from this.
+pub fn vibex_row_effort(app: &App, level: &str) -> (String, bool) {
+    (row_effort(app, level), is_default_effort(app, level))
+}
+
+/// Whether the highlighted row is a Vibex level.
+pub fn on_vibex_row(app: &App) -> bool {
+    is_vibex_level(selected_level(app))
+}
+
+/// ←/→ on a Vibex row: cycle its effort through the model's own levels.
+pub fn cycle_effort(app: &mut App, right: bool) {
+    let level = selected_level(app).to_owned();
+    if !is_vibex_level(&level) {
+        return;
+    }
+    let standard: Vec<&str> = app
+        .thinking_picker
+        .levels
+        .iter()
+        .map(String::as_str)
+        .filter(|it| !is_vibex_level(it))
+        .collect();
+    if standard.is_empty() {
+        return;
+    }
+    let current = row_effort(app, &level);
+    let index = standard.iter().position(|it| *it == current).unwrap_or(0);
+    let next = match right {
+        true => (index + 1) % standard.len(),
+        false => (index + standard.len().saturating_sub(1)) % standard.len(),
+    };
+    app.thinking_picker
+        .vibex_efforts
+        .insert(level, standard[next].to_owned());
 }
 
 /// A committed selection's server answer, applied on the main thread.
@@ -149,6 +221,9 @@ fn show_active_model(app: &mut App) {
 /// Commit the highlighted level, with the chained `/model` pick if any.
 pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
     let level = selected_level(app).to_owned();
+    // A Vibex level carries the effort its row shows: ←→'s choice, sent so
+    // the server writes it as the level's override.
+    let vibex_effort = is_vibex_level(&level).then(|| row_effort(app, &level).to_owned());
     app.thinking_picker.open = false;
     let pick = app.thinking_picker.model_pick.take();
     let target = match &pick {
@@ -161,7 +236,7 @@ pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
         let path = format!("/models/{}/thinking", escape_json_pointer(&target));
         ops.extend(config_write::pick_ops(&path, &level, scope));
     }
-    let writes = model_writes(pick.as_ref(), thinking, scope);
+    let writes = model_writes(pick.as_ref(), thinking, vibex_effort.as_deref(), scope);
     let selections = model_selection::picks(app, pick.as_ref(), Some(&level));
     let reason = match &pick {
         Some(_) => "app-server config update",
@@ -172,7 +247,7 @@ pub fn select(app: &mut App, client: &Arc<Client>, scope: Scope) {
 
 /// Commit a `/model` pick without a thinking level (its model is unresolved).
 pub fn commit_model(app: &mut App, client: &Arc<Client>, pick: &ModelPick) {
-    let writes = model_writes(Some(pick), None, pick.scope);
+    let writes = model_writes(Some(pick), None, None, pick.scope);
     let selections = model_selection::picks(app, Some(pick), None);
     let reason = "app-server config update";
     commit(app, client, (model_ops(pick), writes), reason, selections);
@@ -215,6 +290,28 @@ pub fn apply_runtime(app: &mut App, response: &Value) {
     };
     if let Some(level) = model.thinking {
         app.thinking_picker.current_level = level;
+    }
+    // The Vibex rows' efforts come from the server with the rest of the
+    // model's set — but only while the picker is closed: a runtime push must
+    // not undo the user's ←→ cycling before Enter saves it.
+    if !app.thinking_picker.open {
+        for (level, effort) in [
+            ("persistent", model.vibex_persistent_effort.clone()),
+            ("persistent-freehand", model.vibex_freehand_effort.clone()),
+        ] {
+            // Empty means the level's default: the row derives it, the map
+            // keeps only real overrides.
+            match effort.is_empty() {
+                true => {
+                    app.thinking_picker.vibex_efforts.remove(level);
+                }
+                false => {
+                    app.thinking_picker
+                        .vibex_efforts
+                        .insert(level.to_owned(), effort);
+                }
+            }
+        }
     }
     let levels = model.thinking_levels;
     // An absent or empty array keeps the previous set (defensive only: the

@@ -796,6 +796,9 @@ pub struct ThinkingPicker {
     pub levels: Vec<String>,
     /// A `/model` pick held until its chained thinking level is chosen or skipped.
     pub model_pick: Option<crate::thinking_picker::ModelPick>,
+    /// The effort each Vibex level row shows: its stored override, else its
+    /// default. ←/→ cycles it; Enter writes it with the level.
+    pub vibex_efforts: std::collections::BTreeMap<String, String>,
 }
 
 /// Rewind bottom-app state, including whether rewind mode is on.

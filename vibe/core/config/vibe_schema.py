@@ -1687,6 +1687,11 @@ class VibeConfigSchema(ConfigSchema):  # noqa: PLR0904 - the effective config re
     # The active Vibex mode level, if any. Set when a Vibex level is selected
     # in the thinking picker. Used for feature gating (e.g., PPC loop).
     vibex_level: Annotated[str, WithReplaceMerge()] = ""
+    # The effort overrides of the Vibex levels: the picker's ←→ selection,
+    # "" meaning the level's default (high for persistent, medium for
+    # persistent-freehand). Written by the same pick as ``vibex_level``.
+    vibex_persistent_effort: Annotated[str, WithReplaceMerge()] = ""
+    vibex_freehand_effort: Annotated[str, WithReplaceMerge()] = ""
     # The system prompt's behavior, supplied at runtime by the GrowthBook layer.
     # When set, the Unified runtime uses it in place of the ``system_prompt_id``
     # variant's, unless a layer above GrowthBook chose ``system_prompt_id``.

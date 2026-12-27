@@ -1236,6 +1236,14 @@ from vibe.app_server.web_tools import (
     run_web_search,
     suppress_open_url_in_selection,
 )
+from vibe.config_values import (
+    VIBEX_LEVEL_DEFAULT_EFFORTS,
+    VIBEX_LEVEL_EFFORT_KEYS,
+    VIBEX_LEVEL_PROMPTS,
+    VIBEX_LEVELS,
+    is_vibex_level,
+    vibex_effort_for,
+)
 from vibe.core.agents.manager import (
     FALLBACK_POLICIES,
     AgentManager,
@@ -1266,11 +1274,6 @@ from vibe.core.config.layers.model_catalog import (
 )
 from vibe.core.config.layers.overrides import OverridesLayer
 from vibe.core.config.models import ModelConfig, standard_thinking_level
-from vibe.config_values import (
-    VIBEX_LEVEL_FREEHAND,
-    VIBEX_LEVEL_PERSISTENT,
-    is_vibex_level,
-)
 from vibe.core.config.orchestrator import ConfigOrchestrator, ConfigPatchValidationError
 from vibe.core.config.vibe_schema import outside_workdir_denied
 from vibe.core.experiments.active import ExperimentName, ExperimentSurface
@@ -1464,6 +1467,43 @@ _MODEL_SUPPLIED_PLACEHOLDERS: dict[str, tuple[str, JsonValue]] = {
         {"questions": [{"question": "?", "options": [{"label": "a"}, {"label": "b"}]}]},
     ),
 }
+
+
+def _vibex_pick_effort(config: object, level: str, requested: str | None) -> str:
+    """The effort a Vibex-level pick runs at: the picker's ←→ choice first,
+    then the stored override, then the level's default — clamped to the
+    levels the active model accepts.
+    """
+    stored = getattr(config, VIBEX_LEVEL_EFFORT_KEYS[level], "") or ""
+    try:
+        model = config.get_active_model()  # type: ignore[attr-defined]
+    except Exception:
+        model = None
+    model_levels = list(getattr(model, "thinking_levels", []) or []) if model else []
+    model_thinking = (getattr(model, "thinking", "") or "") if model else ""
+    return vibex_effort_for(level, requested, stored, model_levels, model_thinking)
+
+
+def _vibex_model_effort_ops(
+    config: object, effort: str, target_layer: str
+) -> list[ConfigWriteOpWire]:
+    """Set the effort on the active model: the persistence process decides
+    this, not a pre-set base level. Empty when no model is resolvable.
+    """
+    try:
+        active_model = config.get_active_model()  # type: ignore[attr-defined]
+        from vibe.app_server._config_paths import model_thinking_path
+
+        return [
+            ConfigWriteOpWire(
+                op="set",
+                path=model_thinking_path(active_model.alias),
+                value=effort,
+                target_layer=target_layer,
+            )
+        ]
+    except Exception:
+        return []
 
 
 def releasable_callback(raw_callback: Mapping[str, object]) -> bool:
@@ -17833,10 +17873,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         """
         self._require_session(params.session_id)
         if params.reasoning_effort is not None:
-            # Vibex mode levels are intercepted here: they select a system
-            # prompt variant and enable features. Persistence works
-            # independently of thinking level — no pre-set base required.
-            if is_vibex_level(params.reasoning_effort):
+            # Vibex mode levels are intercepted here, and only in the vibex
+            # fork's own sessions: they select a system prompt variant and
+            # enable features. Persistence works independently of thinking
+            # level — no pre-set base required. Plain vibe treats the value
+            # as an ordinary (and invalid) thinking level.
+            if os.environ.get("VIBEX_MODE") == "1" and is_vibex_level(
+                params.reasoning_effort
+            ):
                 return await self._write_vibex_level(params)
             # As the config saves it, so checks against the saved level match.
             level = standard_thinking_level(params.reasoning_effort)
@@ -17845,11 +17889,14 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                     ProtocolErrorCode.INVALID_PARAMS, "The thinking level is blank"
                 )
             params = params.model_copy(update={"reasoning_effort": level})
-            
+
             # Clear Vibex state when switching to a standard effort level.
-            config = self._context.config_orchestrator.config
-            if getattr(config, "vibex_level", ""):
-                await self._clear_vibex_level(params.session_id, params.session_only)
+            if os.environ.get("VIBEX_MODE") == "1":
+                config = self._context.config_orchestrator.config
+                if getattr(config, "vibex_level", ""):
+                    await self._clear_vibex_level(
+                        params.session_id, params.session_only
+                    )
         if params.model_alias:
             await self._wait_for_model_to_arrive(params.model_alias)
             # A catalog alias picks its model, which the session then records.
@@ -17882,93 +17929,90 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             return await self._write_session_model_config(params)
         return await self._write_default_model_config(params)
 
+    def _vibex_target_layer(self, session_only: bool) -> str:
+        """Explicitly target the vibex layer when available (VIBEX_MODE=1);
+        fall back to the default writable layer otherwise.
+        """
+        if session_only:
+            return OverridesLayer.NAME
+        from vibe.core.config.layers.vibex import VibexConfigLayer
+
+        orchestrator = self._context.config_orchestrator
+        vibex_layer = next(
+            (l for l in orchestrator.layers if isinstance(l, VibexConfigLayer)), None
+        )
+        return (
+            vibex_layer.name
+            if vibex_layer is not None
+            else orchestrator.writable_layer_name
+        )
+
     async def _write_vibex_level(
         self, params: ModelConfigWriteParams
     ) -> SessionBackendResult[ConfigWriteResponse]:
         """Handle a Vibex mode level selection.
 
         Vibex levels are prompt variations, not effort levels. They appear
-        in the thinking picker alongside standard effort levels.
+        in the thinking picker alongside standard effort levels, and each
+        runs at a mandated effort — ``high`` for persistent, ``medium``
+        for persistent-freehand — which the picker's ←→ override can replace.
         PPC (harness optimization) is NOT a thinking level — it has its own
-        /h2:* slash commands per ADR 0026.
-
-        Levels:
-        - ``persistent``: cli_autonomous prompt, effort=high
-        - ``persistent-freehand``: cli_freehand prompt, effort=medium
+        /h2 slash commands per ADR 0026.
         """
         level = params.reasoning_effort
         if level is None:
             raise SessionBackendError(
                 ProtocolErrorCode.INVALID_PARAMS, "Vibex level is required"
             )
-
-        level_map: dict[str, tuple[str, str]] = {
-            VIBEX_LEVEL_PERSISTENT: ("cli_autonomous", "high"),
-            VIBEX_LEVEL_FREEHAND: ("cli_freehand", "medium"),
-        }
-        mapping = level_map.get(level)
-        if mapping is None:
+        if level not in VIBEX_LEVELS:
             raise SessionBackendError(
-                ProtocolErrorCode.INVALID_PARAMS,
-                f"Unknown Vibex level: {level}",
+                ProtocolErrorCode.INVALID_PARAMS, f"Unknown Vibex level: {level}"
             )
-        prompt_id, effort = mapping
 
-        orchestrator = self._context.config_orchestrator
-        config = orchestrator.config
-
-        # Explicitly target the vibex layer when available (VIBEX_MODE=1).
-        # Fall back to the default writable layer otherwise.
-        if params.session_only:
-            target_layer = OverridesLayer.NAME
-        else:
-            from vibe.core.config.layers.vibex import VibexConfigLayer
-            vibex_layer = next(
-                (l for l in orchestrator.layers if isinstance(l, VibexConfigLayer)),
-                None,
-            )
-            target_layer = (
-                vibex_layer.name if vibex_layer is not None
-                else orchestrator.writable_layer_name
-            )
+        config = self._context.config_orchestrator.config
+        prompt_id = VIBEX_LEVEL_PROMPTS[level]
+        effort_key = VIBEX_LEVEL_EFFORT_KEYS[level]
+        effort = _vibex_pick_effort(config, level, params.vibex_level_effort)
+        target_layer = self._vibex_target_layer(params.session_only)
 
         ops = [
             ConfigWriteOpWire(
-                op="set", path="/system_prompt_id", value=prompt_id,
+                op="set",
+                path="/system_prompt_id",
+                value=prompt_id,
                 target_layer=target_layer,
             ),
             ConfigWriteOpWire(
-                op="set", path="/vibex_level", value=level,
-                target_layer=target_layer,
+                op="set", path="/vibex_level", value=level, target_layer=target_layer
             ),
         ]
-
+        # A picker's ←→ choice stores the level's effort override: "" when
+        # the pick is the level's default, the clamped effort otherwise. A
+        # pick without the field keeps whatever override is stored.
+        if params.vibex_level_effort is not None:
+            ops.append(
+                ConfigWriteOpWire(
+                    op="set",
+                    path=f"/{effort_key}",
+                    value=""
+                    if effort == VIBEX_LEVEL_DEFAULT_EFFORTS[level]
+                    else effort,
+                    target_layer=target_layer,
+                )
+            )
         # Dynamically set the effort level on the active model.
         # The persistence process decides this, not a pre-set base level.
-        try:
-            active_model = config.get_active_model()
-            from vibe.app_server._config_paths import model_thinking_path
-            ops.append(ConfigWriteOpWire(
-                op="set",
-                path=model_thinking_path(active_model.alias),
-                value=effort,
-                target_layer=target_layer,
-            ))
-        except Exception:
-            pass
+        ops.extend(_vibex_model_effort_ops(config, effort, target_layer))
 
         from vibe.app_server._config_write import config_write_ops_to_patches
 
         patches = config_write_ops_to_patches(
-            orchestrator.config,
-            ops,
-            sparse_override_model_aliases=set(),
+            config, ops, sparse_override_model_aliases=set()
         )
 
         try:
-            failures = await orchestrator.apply_patch(
-                patches,
-                reason=f"vibex level: {level}",
+            failures = await self._context.config_orchestrator.apply_patch(
+                patches, reason=f"vibex level: {level}"
             )
             if failures:
                 raise SessionBackendError(
@@ -17979,16 +18023,13 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             raise
         except Exception as exc:
             raise SessionBackendError(
-                ProtocolErrorCode.INVALID_PARAMS,
-                f"Failed to apply Vibex level: {exc}",
+                ProtocolErrorCode.INVALID_PARAMS, f"Failed to apply Vibex level: {exc}"
             ) from exc
 
         # Telemetry: Vibex level selected
         try:
             self._telemetry.send_vibex_level_selected(
-                level=level,
-                prompt_id=prompt_id,
-                effort=effort,
+                level=level, prompt_id=prompt_id, effort=effort
             )
         except Exception:
             pass
@@ -17999,43 +18040,31 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
 
         return SessionBackendResult(
             response=ConfigWriteResponse(
-                runtime=self._runtime,
-                status=self._mutation_status(),
-            ),
+                runtime=self._runtime, status=self._mutation_status()
+            )
         )
 
-    async def _clear_vibex_level(
-        self, session_id: str, session_only: bool
-    ) -> None:
+    async def _clear_vibex_level(self, session_id: str, session_only: bool) -> None:
         """Clear Vibex state when switching to a standard effort level.
 
         Uses `remove` ops (not `set` with defaults) so the user's original
         values from config.toml are revealed, not overwritten.
         """
-        orchestrator = self._context.config_orchestrator
-        config = orchestrator.config
-
-        if session_only:
-            target_layer = OverridesLayer.NAME
-        else:
-            from vibe.core.config.layers.vibex import VibexConfigLayer
-            vibex_layer = next(
-                (l for l in orchestrator.layers if isinstance(l, VibexConfigLayer)),
-                None,
-            )
-            target_layer = (
-                vibex_layer.name if vibex_layer is not None
-                else orchestrator.writable_layer_name
-            )
+        config = self._context.config_orchestrator.config
+        target_layer = self._vibex_target_layer(session_only)
 
         ops = [
             ConfigWriteOpWire(
-                op="remove", path="/system_prompt_id",
-                target_layer=target_layer,
+                op="remove", path="/system_prompt_id", target_layer=target_layer
             ),
             ConfigWriteOpWire(
-                op="remove", path="/vibex_level",
-                target_layer=target_layer,
+                op="remove", path="/vibex_level", target_layer=target_layer
+            ),
+            ConfigWriteOpWire(
+                op="remove", path="/vibex_persistent_effort", target_layer=target_layer
+            ),
+            ConfigWriteOpWire(
+                op="remove", path="/vibex_freehand_effort", target_layer=target_layer
             ),
         ]
 
@@ -18045,7 +18074,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             config, ops, sparse_override_model_aliases=set()
         )
         try:
-            await orchestrator.apply_patch(
+            await self._context.config_orchestrator.apply_patch(
                 patches, reason="clear vibex level"
             )
         except Exception:

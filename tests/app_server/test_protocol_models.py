@@ -42,6 +42,7 @@ from vibe.app_server.protocol import (
     LoopsCreateParams,
     LoopsUpdateParams,
     MessageAnnotations,
+    ModelConfigWriteParams,
     PageRequest,
     ProtocolError,
     ProtocolErrorCode,
@@ -137,6 +138,27 @@ def test_wire_models_serialize_camel_case_and_reject_snake_case_wire_keys() -> N
 
     with pytest.raises(ValidationError):
         validate_wire(SessionHistoryListParams, {"session_id": "session-1"})
+
+
+def test_model_config_write_params_round_trip_vibex_level_effort() -> None:
+    """A Vibex level pick carries the ←→ effort override on the wire, and the
+    field stays optional so a plain pick never sets it."""
+    params = ModelConfigWriteParams.model_validate({
+        "sessionId": "session-1",
+        "reasoningEffort": "persistent",
+        "vibexLevelEffort": "medium",
+    })
+    assert params.reasoning_effort == "persistent"
+    assert params.vibex_level_effort == "medium"
+    assert params.model_dump(mode="json")["vibexLevelEffort"] == "medium"
+
+    # A pick without the field keeps any stored override (None, not "").
+    plain = ModelConfigWriteParams.model_validate({
+        "sessionId": "session-1",
+        "reasoningEffort": "persistent",
+    })
+    assert plain.vibex_level_effort is None
+    assert "vibexLevelEffort" not in plain.model_dump(mode="json", exclude_none=True)
 
 
 def test_feedback_response_serializes_cooldown_and_accepts_legacy_shape() -> None:

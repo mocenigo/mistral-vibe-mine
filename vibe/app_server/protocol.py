@@ -267,12 +267,6 @@ SERVER_METHODS: tuple[str, ...] = (
     "session/markAsSeen",
     "session/markAsUnseen",
     "session/mcpApp/callTool",
-    "vibex/ppc/snapshot",
-    "vibex/ppc/propose",
-    "vibex/ppc/probe",
-    "vibex/ppc/decide",
-    "vibex/ppc/report",
-    "vibex/ppc/adopt",
     "session/mcpApp/readResource",
     "session/move",
     "session/pendingCallback/answer",
@@ -812,119 +806,8 @@ class SessionContinueResponse(EventWatermarkResponse):
     runtime_generation: OptionalRuntimeGeneration = None
 
 
-# ─── Vibex PPC loop RPCs (ADR 0025) ──────────────────────────────────────
-
-class VibexPpcSnapshotParams(ProtocolModel):
-    """Capture an immutable harness snapshot for a session."""
-
-    session_id: str
-
-
-class VibexPpcSnapshotResponse(ProtocolModel):
-    """The captured snapshot."""
-
-    snapshot: dict[str, Any]
-
-
-class VibexPpcProposeParams(ProtocolModel):
-    """Submit a harness improvement proposal."""
-
-    session_id: str
-    component: str
-    description: str
-    ops: list[dict[str, Any]]
-    base_snapshot_digest: str
-
-
-class VibexPpcProposeResponse(ProtocolModel):
-    """Result of the static gate on a proposal."""
-
-    proposal_id: str
-    gate_passed: bool
-    gate_errors: list[str] = Field(default_factory=list)
-    gate_warnings: list[str] = Field(default_factory=list)
-
-
-class VibexPpcProbeParams(ProtocolModel):
-    """Run a probe: fork the session with a candidate harness."""
-
-    session_id: str
-    proposal_id: str
-
-
-class VibexPpcProbeResponse(ProtocolModel):
-    """Result of a probe run."""
-
-    probe_session_id: str
-    success: bool
-    safety_canary_passed: bool
-    token_count: int
-    cost_usd: float
-    duration_seconds: float
-    error: str = ""
-
-
-class VibexPpcDecideParams(ProtocolModel):
-    """Select the best probe result."""
-
-    session_id: str
-    anonymized: bool = False  # Use anonymized selection (pi-harness2 style)
-
-
-class VibexPpcDecideResponse(ProtocolModel):
-    """The selection outcome."""
-
-    winner_proposal_id: str | None = None
-    reason: str
-    anonymized_labels: dict[str, str] = Field(default_factory=dict)  # label → real_id
-
-
-class VibexPpcReportParams(ProtocolModel):
-    """Get a report of all proposals and probe results."""
-
-    session_id: str
-
-
-class VibexPpcReportEntry(ProtocolModel):
-    """One proposal with its probe results."""
-
-    proposal_id: str
-    component: str
-    description: str
-    gate_passed: bool
-    probe_success: bool | None = None
-    probe_safety_passed: bool | None = None
-    probe_duration_ms: int | None = None
-    probe_error: str = ""
-
-
-class VibexPpcReportResponse(ProtocolModel):
-    """Report of all proposals and their outcomes."""
-
-    entries: list[VibexPpcReportEntry]
-    winner_proposal_id: str | None = None
-    total_proposals: int = 0
-    total_probes: int = 0
-
-
-class VibexPpcAdoptParams(ProtocolModel):
-    """Adopt a proposal: apply it to the live session with backup."""
-
-    session_id: str
-    proposal_id: str
-    force: bool = False  # Skip report-before-adopt check
-
-
-class VibexPpcAdoptResponse(ProtocolModel):
-    """Result of adopting a proposal."""
-
-    adopted: bool
-    proposal_id: str
-    backup_digest: str = ""
-    error: str = ""
-
-
 # ─── H2 file-based harness management RPCs (ADR 0026) ────────────────────
+
 
 class H2InitParams(ProtocolModel):
     """Initialize the harness directory from current prompts."""
@@ -2885,6 +2768,10 @@ class ModelConfigWriteParams(ProtocolModel):
     session_id: str
     model_alias: str | None = None
     reasoning_effort: str | None = None
+    # The effort a Vibex persistence level should run at, chosen with ←→ in
+    # the thinking picker. None keeps the level's stored override (or its
+    # default); "" means back to the default.
+    vibex_level_effort: str | None = None
     # Otherwise the pick also becomes the user's default, as a picker's does.
     session_only: bool = False
 
