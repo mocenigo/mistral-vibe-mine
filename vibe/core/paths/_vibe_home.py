@@ -21,14 +21,22 @@ AUTH_MECHANISM_FILE = GlobalPath(lambda: VIBE_HOME.path / "auth_mechanism.json")
 OIDC_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "oidc_tokens.json")
 OIDC_SEALED_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "oidc_tokens.sealed.json")
 MCP_OAUTH_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "mcp_oauth_tokens.json")
+
+
 def _session_log_dir() -> Path:
     """Sessions always live in the canonical ~/.vibe/ store.
 
     Vibex separates config (~/.vibex/) but shares the session store with
     vibe so sessions are visible and resumable from either app — no copy,
-    no symlink, same files.
+    no symlink, same files. ``VIBE_SESSION_LOG_DIR`` opts a single process
+    out of the shared store (the H2 probe runner keeps its throwaway probe
+    sessions beside the run's artifacts instead of polluting the store).
     """
     import os
+
+    override = os.environ.get("VIBE_SESSION_LOG_DIR", "")
+    if override:
+        return Path(override)
     if os.environ.get("VIBEX_MODE") == "1":
         canonical = Path.home() / ".vibe" / "logs" / "session"
         if canonical.is_dir():

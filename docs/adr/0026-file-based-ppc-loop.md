@@ -23,7 +23,7 @@ Not in the thinking picker. Not tied to any thinking level. The user runs
 ### Core Principles
 
 1. **File tree as unit of change.** The harness is a directory of files
-   (`~/.vibe/harness/`), not RPC parameters. Proposals are whole-file
+   (`$VIBE_HOME/harness/`, i.e. `~/.vibex/` in Vibex), not RPC parameters. Proposals are whole-file
    replacements (`""` = delete, omitted = inherit). No `text_patch` diff
    format — it was never implementable through the config write channel.
 
@@ -36,7 +36,7 @@ Not in the thinking picker. Not tied to any thinking level. The user runs
    score: [0,1], evidence: [...]}`. `unavailable` is an exclusion marker,
    never a zero. No hardcoded `safety=True`.
 
-4. **Structural approval.** Runs write only to `~/.vibe/ppc/runs/<id>/`.
+4. **Structural approval.** Runs write only to `$VIBE_HOME/ppc/runs/<id>/`.
    Adoption requires a user-typed `/ppc adopt <run-id>` slash command —
    the only path to the live harness. Atomic directory swap with backup.
 
@@ -49,7 +49,7 @@ Not in the thinking picker. Not tied to any thinking level. The user runs
 ### Directory Layout
 
 ```
-~/.vibe/
+$VIBE_HOME/ (~/.vibex/ in Vibex)
 ├── harness/                    ← LIVE harness (never touched by runs)
 │   ├── systemprompt.md         ← always-on: system prompt
 │   ├── guardrails.md           ← always-on: safety rules (FROZEN)
@@ -127,7 +127,7 @@ Not in the thinking picker. Not tied to any thinking level. The user runs
 ### Save / Reset Model
 
 ```
-~/.vibe/
+$VIBE_HOME/ (~/.vibex/ in Vibex)
 ├── harness/                  ← LIVE (what sessions use)
 ├── harness.bak-<run-id>/     ← auto-backup before each adopt
 ├── harness.bak-manual/       ← backup before manual reset/load

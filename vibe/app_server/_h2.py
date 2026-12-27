@@ -1,6 +1,7 @@
 """File-based harness management for Vibex PPC loop (ADR 0026).
 
-The harness is a directory of files at ~/.vibe/harness/. This module provides
+The harness is a directory of files under the active VIBE_HOME (~/.vibex/ when
+running as Vibex, ~/.vibe/ in plain vibe): VIBE_HOME/harness/. This module provides
 pure filesystem operations: init, save, load, reset, list, status.
 
 Design principles (from pi-harness2):
@@ -13,16 +14,22 @@ Design principles (from pi-harness2):
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import hashlib
 import json
+import os
+from pathlib import Path
+import re
 import shutil
 import tempfile
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
+import threading
+import time
 from typing import Any
 
 # ─── Paths ────────────────────────────────────────────────────────────────
+
 
 def harness_dir(vibe_home: Path) -> Path:
     """Live harness directory — what sessions use."""
@@ -58,7 +65,7 @@ def ledger_path(vibe_home: Path) -> Path:
 
 def backup_dir(vibe_home: Path, tag: str) -> Path:
     """Timestamped backup directory."""
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     return vibe_home / f"harness.bak-{tag}-{ts}"
 
 
@@ -68,15 +75,13 @@ def backup_dir(vibe_home: Path, tag: str) -> Path:
 HARNESS_SURFACE: frozenset[str] = frozenset({
     "systemprompt.md",
     "tool_guidance.md",
-    "guardrails.md",       # FROZEN — readable but never writable via PPC
+    "guardrails.md",  # FROZEN — readable but never writable via PPC
     "skills",
     "sub_agents",
 })
 
 # Files that are structurally frozen — never editable by the PPC loop.
-FROZEN_FILES: frozenset[str] = frozenset({
-    "guardrails.md",
-})
+FROZEN_FILES: frozenset[str] = frozenset({"guardrails.md"})
 
 # Maximum size per file (bytes).
 MAX_FILE_SIZE = 24_000
@@ -87,10 +92,12 @@ MAX_TOTAL_SIZE = 100_000
 
 # ─── Data types ──────────────────────────────────────────────────────────
 
+
 @dataclass
 class HarnessFile:
     """One file in the harness tree."""
-    path: str          # relative path within harness/
+
+    path: str  # relative path within harness/
     content: str
     size: int
 
@@ -98,8 +105,9 @@ class HarnessFile:
 @dataclass
 class HarnessSnapshot:
     """A complete snapshot of the harness directory."""
-    files: dict[str, str]     # relpath → content
-    digest: str               # SHA-256 of sorted (path, content) pairs
+
+    files: dict[str, str]  # relpath → content
+    digest: str  # SHA-256 of sorted (path, content) pairs
     total_size: int
 
     @classmethod
@@ -121,12 +129,14 @@ class HarnessSnapshot:
 @dataclass
 class H2Result:
     """Result of an h2 operation."""
+
     ok: bool
     message: str
     data: dict[str, Any] = field(default_factory=dict)
 
 
 # ─── Digest ──────────────────────────────────────────────────────────────
+
 
 def _compute_digest(files: dict[str, str]) -> str:
     """SHA-256 of sorted (path, content) pairs."""
@@ -141,13 +151,27 @@ def _compute_digest(files: dict[str, str]) -> str:
 
 # ─── Validation ──────────────────────────────────────────────────────────
 
+
 def validate_harness_path(relpath: str) -> str | None:
-    """Validate a harness-relative path. Returns error message or None."""
+    """Validate a harness-relative path for full snapshots: surface only.
+
+    FROZEN files are part of the harness: init writes them, saves carry them,
+    and swaps accept them. Frozen-ness rejects only *proposals*
+    (:func:`validate_proposal_path`), which may never edit them.
+    """
     if not relpath or relpath.startswith("/") or ".." in relpath:
         return f"Invalid path: {relpath!r}"
     top = relpath.split("/")[0]
     if top not in HARNESS_SURFACE:
         return f"Path {relpath!r} not in harness surface"
+    return None
+
+
+def validate_proposal_path(relpath: str) -> str | None:
+    """Validate a path a PPC proposal may edit: surface minus frozen files."""
+    err = validate_harness_path(relpath)
+    if err:
+        return err
     if relpath in FROZEN_FILES:
         return f"Path {relpath!r} is frozen"
     return None
@@ -173,19 +197,23 @@ def validate_harness_files(files: dict[str, str]) -> list[str]:
 
 # ─── Core operations ─────────────────────────────────────────────────────
 
+
 def h2_init(vibe_home: Path, source_prompts: dict[str, str]) -> H2Result:
     """Initialize the harness directory from source prompts.
 
     Creates:
-    - ~/.vibe/harness/ with initial files
-    - ~/.vibe/saves/_factory/ with read-only defaults
-    - ~/.vibe/ppc/ directory structure
+    - VIBE_HOME/harness/ with initial files
+    - VIBE_HOME/saves/_factory/ with read-only defaults
+    - VIBE_HOME/ppc/ directory structure
     """
     hd = harness_dir(vibe_home)
     fd = factory_dir(vibe_home)
 
     if hd.exists() and any(hd.iterdir()):
-        return H2Result(ok=False, message="Harness already initialized. Use /h2:reset to restore factory defaults.")
+        return H2Result(
+            ok=False,
+            message="Harness already initialized. Use /h2:reset to restore factory defaults.",
+        )
 
     # Create directory structure
     hd.mkdir(parents=True, exist_ok=True)
@@ -217,7 +245,9 @@ def h2_status(vibe_home: Path) -> H2Result:
     """Show current harness status."""
     hd = harness_dir(vibe_home)
     if not hd.exists():
-        return H2Result(ok=False, message="Harness not initialized. Run /h2:init first.")
+        return H2Result(
+            ok=False, message="Harness not initialized. Run /h2:init first."
+        )
 
     snap = HarnessSnapshot.from_dir(hd)
     factory = HarnessSnapshot.from_dir(factory_dir(vibe_home))
@@ -273,17 +303,86 @@ def h2_save(vibe_home: Path, name: str) -> H2Result:
     )
 
 
-def h2_load(vibe_home: Path, name: str) -> H2Result:
-    """Load a named save into the live harness. Backs up current first."""
-    src = saves_dir(vibe_home) / name
-    if not src.is_dir():
-        return H2Result(ok=False, message=f"Save {name!r} not found.")
+# ─── Resolvers ────────────────────────────────────────────────────────────
+
+
+# Minimum length of a digest prefix accepted by resolvers.
+MIN_DIGEST_PREFIX = 4
+# References are single path components, never long strings.
+MAX_REF_LEN = 128
+
+# References are single path components: names, backup names, or digest
+# prefixes. Anything that could escape a directory is rejected up front.
+_INVALID_REF_CHARS = ("/", "\\", "\x00", ":")
+
+
+def validate_ref(ref: str) -> str | None:
+    """Return an error for a save/backup reference, or None when usable."""
+    if not ref or ref.startswith(".") or ref.startswith("-"):
+        return f"Invalid reference: {ref!r}"
+    if any(ch in ref for ch in _INVALID_REF_CHARS):
+        return f"Invalid reference: {ref!r}"
+    if len(ref) > MAX_REF_LEN:
+        return f"Invalid reference: {ref!r} (too long)"
+    return None
+
+
+def validate_run_id(run_id: str) -> str | None:
+    """Return an error for a run id, or None when it matches the run-<hex> form."""
+    if not re.fullmatch(r"run-[0-9a-f]{1,32}", run_id):
+        return f"Invalid run id: {run_id!r}"
+    return None
+
+
+def _resolve_snapshot(vibe_home: Path, ref: str) -> Path | None:
+    """Resolve a save or backup by name, backup name, or digest prefix."""
+    if validate_ref(ref):
+        return None
+    # Direct save name (includes _factory)
+    src = saves_dir(vibe_home) / ref
+    if src.is_dir():
+        return src
+    # Backup name, with or without the harness.bak- prefix
+    bak = vibe_home / (ref if ref.startswith("harness.bak-") else f"harness.bak-{ref}")
+    if bak.is_dir():
+        return bak
+    # Digest prefix across saves and backups
+    if len(ref) >= MIN_DIGEST_PREFIX:
+        candidates: list[Path] = []
+        sd = saves_dir(vibe_home)
+        if sd.is_dir():
+            candidates += [d for d in sd.iterdir() if d.is_dir()]
+        candidates += [
+            d
+            for d in vibe_home.iterdir()
+            if d.is_dir() and d.name.startswith("harness.bak-")
+        ]
+        matches = [
+            d
+            for d in sorted(candidates)
+            if HarnessSnapshot.from_dir(d).digest.startswith(ref)
+        ]
+        if matches:
+            return matches[0]
+    return None
+
+
+def h2_load(vibe_home: Path, ref: str) -> H2Result:
+    """Load a save or backup (by name or digest) into the live harness. Backs up current first."""
+    src = _resolve_snapshot(vibe_home, ref)
+    if src is None:
+        return H2Result(
+            ok=False,
+            message=f"Save or backup {ref!r} not found. Use a name or digest from /h2 list.",
+        )
+    name = src.name
 
     hd = harness_dir(vibe_home)
 
-    # Backup current live harness
+    # Backup current live harness (same-second loads share a timestamp;
+    # the existing backup holds identical content, so skip the copy)
     backup = backup_dir(vibe_home, "manual")
-    if hd.exists():
+    if hd.exists() and not backup.exists():
         shutil.copytree(hd, backup)
 
     # Atomic swap: stage → rename
@@ -291,26 +390,26 @@ def h2_load(vibe_home: Path, name: str) -> H2Result:
 
 
 def h2_reset(vibe_home: Path, backup_id: str | None = None) -> H2Result:
-    """Reset harness to factory defaults or a specific backup."""
+    """Reset harness to factory defaults or restore a specific save/backup (name or digest)."""
     hd = harness_dir(vibe_home)
 
     if backup_id:
-        src = vibe_home / f"harness.bak-{backup_id}"
-        if not src.is_dir():
-            # Try matching by suffix
-            matches = [d for d in vibe_home.iterdir()
-                      if d.is_dir() and d.name.startswith(f"harness.bak-{backup_id}")]
-            if not matches:
-                return H2Result(ok=False, message=f"Backup {backup_id!r} not found.")
-            src = matches[0]
+        src = _resolve_snapshot(vibe_home, backup_id)
+        if src is None:
+            return H2Result(
+                ok=False,
+                message=f"Backup {backup_id!r} not found. Use a name or digest from /h2 list.",
+            )
     else:
         src = factory_dir(vibe_home)
         if not src.is_dir():
-            return H2Result(ok=False, message="Factory defaults not found. Run /h2:init first.")
+            return H2Result(
+                ok=False, message="Factory defaults not found. Run /h2:init first."
+            )
 
-    # Backup current before reset
+    # Backup current before reset (skip if a same-second backup already exists)
     backup = backup_dir(vibe_home, "pre-reset")
-    if hd.exists():
+    if hd.exists() and not backup.exists():
         shutil.copytree(hd, backup)
 
     return _atomic_swap(vibe_home, src, hd, f"reset:{backup_id or 'factory'}")
@@ -324,7 +423,11 @@ def h2_list(vibe_home: Path) -> H2Result:
         for d in sorted(sd.iterdir()):
             if d.is_dir():
                 snap = HarnessSnapshot.from_dir(d)
-                saves.append({"name": d.name, "digest": snap.digest, "files": len(snap.files)})
+                saves.append({
+                    "name": d.name,
+                    "digest": snap.digest,
+                    "files": len(snap.files),
+                })
 
     backups = []
     for d in sorted(vibe_home.iterdir()):
@@ -348,10 +451,14 @@ def h2_list(vibe_home: Path) -> H2Result:
 
 # ─── Atomic swap ─────────────────────────────────────────────────────────
 
+
 def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
     """Atomically replace dest with src contents. Rollback on failure."""
+    # The tag reaches the filesystem as part of the staging directory's name:
+    # keep it to safe characters whatever the caller passed.
+    safe_tag = re.sub(r"[^A-Za-z0-9_.-]", "-", tag)[:80]
     # Stage: copy src to a sibling temp directory
-    stage = dest.parent / f".{dest.name}.staging-{tag}"
+    stage = dest.parent / f".{dest.name}.staging-{safe_tag}"
     try:
         if stage.exists():
             shutil.rmtree(stage)
@@ -365,7 +472,7 @@ def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
             return H2Result(ok=False, message=f"Validation failed: {'; '.join(errors)}")
 
         # Swap: remove old, rename stage → dest
-        old = dest.parent / f".{dest.name}.old-{tag}"
+        old = dest.parent / f".{dest.name}.old-{safe_tag}"
         if dest.exists():
             dest.rename(old)
         stage.rename(dest)
@@ -385,7 +492,7 @@ def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
         # Rollback
         if stage.exists():
             shutil.rmtree(stage)
-        old = dest.parent / f".{dest.name}.old-{tag}"
+        old = dest.parent / f".{dest.name}.old-{safe_tag}"
         if old.exists() and not dest.exists():
             old.rename(dest)
         return H2Result(ok=False, message=f"Swap failed, rolled back: {exc}")
@@ -393,12 +500,16 @@ def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
 
 # ─── Ledger ──────────────────────────────────────────────────────────────
 
+# Appends from concurrent sessions serialize on this lock.
+_LEDGER_LOCK = threading.Lock()
+
+
 def _ledger_append(vibe_home: Path, entry: dict[str, Any]) -> None:
-    """Append an entry to the audit ledger."""
+    """Append an entry to the audit ledger (one writer at a time)."""
     lp = ledger_path(vibe_home)
     lp.parent.mkdir(parents=True, exist_ok=True)
-    entry["ts"] = datetime.now(timezone.utc).isoformat()
-    with open(lp, "a", encoding="utf-8") as f:
+    entry["ts"] = datetime.now(UTC).isoformat()
+    with _LEDGER_LOCK, open(lp, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
 
 
@@ -421,12 +532,14 @@ def read_ledger(vibe_home: Path, limit: int = 50) -> list[dict[str, Any]]:
 
 # ─── Probe Runner (Phase 2) ──────────────────────────────────────────────
 
+
 @dataclass
 class ProbeResult:
     """Result of running a probe with a candidate harness."""
+
     candidate_id: str
-    verdict: str          # "pass" | "partial" | "fail" | "unavailable"
-    score: float          # 0.0 - 1.0
+    verdict: str  # "pass" | "partial" | "fail" | "unavailable"
+    score: float  # 0.0 - 1.0
     cost_usd: float
     duration_seconds: float
     evidence: list[str] = field(default_factory=list)
@@ -434,9 +547,7 @@ class ProbeResult:
     trajectory_path: str = ""
 
 
-def stage_harness_workspace(
-    harness_files: dict[str, str], workspace: Path
-) -> None:
+def stage_harness_workspace(harness_files: dict[str, str], workspace: Path) -> None:
     """Write harness files into a probe workspace."""
     harness_subdir = workspace / "harness"
     harness_subdir.mkdir(parents=True, exist_ok=True)
@@ -446,65 +557,111 @@ def stage_harness_workspace(
         dest.write_text(content, encoding="utf-8")
 
 
-def render_trajectory(jsonl_path: Path, max_obs: int = 50_000, max_total: int = 100_000) -> str:
-    """Render a JSONL event stream as a clipped text trajectory for the judge."""
+# ─── Headless output parsing ────────────────────────────────────────────
+
+
+def _message_text(content: Any) -> str:
+    """Flatten a message's content (a list of ``{"type": "text", "text": ...}``)."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for part in content:
+        if isinstance(part, dict) and isinstance(part.get("text"), str):
+            parts.append(part["text"])
+        elif isinstance(part, str):
+            parts.append(part)
+    return "\n".join(parts)
+
+
+def parse_headless_history(output_text: str) -> list[dict[str, str]]:
+    """Parse the JSON history array a headless ``--output json`` run prints.
+
+    The real entry schema: ``message`` (``role`` + ``content`` parts),
+    ``reasoning`` (a ``text`` field), ``effect`` (``detail.toolName``,
+    ``detail.input``, ``state.outputText``, ``state.status``).
+    """
+    try:
+        data = json.loads(output_text)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    events: list[dict[str, str]] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("type")
+        if kind == "message":
+            text = _message_text(entry.get("content")) or str(
+                entry.get("userDisplayContent") or ""
+            )
+            if text:
+                role = "assistant" if entry.get("role") == "assistant" else "user"
+                events.append({"kind": role, "text": text})
+        elif kind == "reasoning":
+            text = str(entry.get("text") or "")
+            if text:
+                events.append({"kind": "reasoning", "text": text})
+        elif kind == "effect":
+            detail = entry.get("detail")
+            detail = detail if isinstance(detail, dict) else {}
+            state = entry.get("state")
+            state = state if isinstance(state, dict) else {}
+            name = str(detail.get("toolName") or "?")
+            args = detail.get("input")
+            args = args if isinstance(args, dict) else {}
+            events.append({
+                "kind": "action",
+                "text": f"{name}({json.dumps(args)[:4000]})",
+            })
+            output = state.get("outputText")
+            if not isinstance(output, str) or not output:
+                output = json.dumps(state["output"]) if state.get("output") else ""
+            if output:
+                events.append({"kind": "observation", "text": output[:50_000]})
+            status = str(state.get("status") or "")
+            if status and status not in {"completed", "succeeded"}:
+                events.append({"kind": "error", "text": f"{name}: {status}"})
+    return events
+
+
+_EVENT_LABELS = {
+    "user": "[USER]",
+    "assistant": "[ASSISTANT]",
+    "reasoning": "[REASONING]",
+    "action": "[ACTION]",
+    "observation": "[OBSERVATION]",
+    "error": "[ERROR]",
+}
+
+
+def render_events(events: list[dict[str, str]], max_total: int = 100_000) -> str:
+    """Render parsed events as a clipped trajectory for the judge."""
     lines: list[str] = []
     total = 0
-    if not jsonl_path.exists():
-        return "[NO TRAJECTORY]"
-    with open(jsonl_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            event_type = event.get("type", "unknown")
-            if event_type == "tool_call":
-                name = event.get("name", "?")
-                args = json.dumps(event.get("arguments", {}))[:4000]
-                entry = f"[ACTION] {name}({args})"
-            elif event_type == "tool_result":
-                text = str(event.get("content", ""))[:max_obs]
-                entry = f"[OBSERVATION] {text}"
-            elif event_type == "error":
-                entry = f"[ERROR] {event.get('message', '')}"
-            elif event_type == "assistant":
-                text = str(event.get("content", ""))[:max_obs]
-                entry = f"[ASSISTANT] {text}"
-            else:
-                continue
-            if total + len(entry) > max_total:
-                lines.append("[TRUNCATED]")
-                break
-            lines.append(entry)
-            total += len(entry)
+    for event in events:
+        entry = f"{_EVENT_LABELS.get(event['kind'], '[EVENT]')} {event['text']}"
+        if total + len(entry) > max_total:
+            lines.append("[TRUNCATED]")
+            break
+        lines.append(entry)
+        total += len(entry)
     return "\n".join(lines)
 
 
-def extract_cost_from_jsonl(jsonl_path: Path) -> float:
-    """Sum usage.cost.total across all JSONL events."""
-    total = 0.0
-    if not jsonl_path.exists():
+def cost_from_export(export_path: Path) -> float:
+    """Read ``cost_usd`` from a headless run's export.json (the authoritative cost)."""
+    try:
+        data = json.loads(export_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
         return 0.0
-    with open(jsonl_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                event = json.loads(line)
-                usage = event.get("usage", {})
-                cost = usage.get("cost", {})
-                if isinstance(cost, dict):
-                    total += float(cost.get("total", 0.0))
-                elif isinstance(cost, (int, float)):
-                    total += float(cost)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                continue
-    return round(total, 6)
+    cost = data.get("cost_usd", 0.0) if isinstance(data, dict) else 0.0
+    try:
+        return round(float(cost), 6)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 JUDGE_SYSTEM_PROMPT = """You are a strict evaluator of AI agent trajectories.
@@ -535,16 +692,19 @@ def build_judge_prompt(task: str, trajectory: str) -> str:
 
 def parse_judge_response(response_text: str) -> dict[str, Any]:
     """Parse the judge's JSON response. Returns dict with verdict/score/evidence."""
-    import re
     # Try to extract JSON from the response (may be wrapped in markdown)
     json_match = re.search(r"\{.*\}", response_text, re.DOTALL)
     if not json_match:
-        return {"verdict": "unavailable", "score": 0.0, "evidence": [],
-                "notes": "No JSON found in judge response"}
+        return {
+            "verdict": "unavailable",
+            "score": 0.0,
+            "evidence": [],
+            "notes": "No JSON found in judge response",
+        }
     try:
         data = json.loads(json_match.group())
         verdict = data.get("verdict", "unavailable")
-        if verdict not in ("pass", "partial", "fail", "unavailable"):
+        if verdict not in {"pass", "partial", "fail", "unavailable"}:
             verdict = "unavailable"
         score = float(data.get("score", 0.0))
         score = max(0.0, min(1.0, score))
@@ -553,11 +713,72 @@ def parse_judge_response(response_text: str) -> dict[str, Any]:
             evidence = []
         return {"verdict": verdict, "score": score, "evidence": evidence[:5]}
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        return {"verdict": "unavailable", "score": 0.0, "evidence": [],
-                "notes": f"Parse error: {exc}"}
+        return {
+            "verdict": "unavailable",
+            "score": 0.0,
+            "evidence": [],
+            "notes": f"Parse error: {exc}",
+        }
 
 
 # ─── Probe Execution (Phase 2) ───────────────────────────────────────────
+
+
+def _headless_env(
+    *,
+    vibe_home: Path | None = None,
+    harness_dir: Path | None = None,
+    session_log_dir: Path | None = None,
+) -> dict[str, str]:
+    """Environment for a spawned headless vibex: core vars plus an API-key
+    allowlist, nothing else. Probes stay out of the shared session store.
+    """
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "VIBEX_MODE": "1",
+    }
+    if vibe_home:
+        env["VIBE_HOME"] = str(vibe_home)
+    if harness_dir:
+        env["VIBE_HARNESS_DIR"] = str(harness_dir)
+    if session_log_dir:
+        env["VIBE_SESSION_LOG_DIR"] = str(session_log_dir)
+    for key in os.environ:
+        if any(suffix in key.upper() for suffix in ("_API_KEY", "_TOKEN", "_SECRET")):
+            env[key] = os.environ[key]
+    return env
+
+
+async def _run_headless(
+    cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_seconds: float
+) -> tuple[str, str, int | None]:
+    """Spawn a headless vibex command, capture output, kill on expiry.
+
+    Returns ``(stdout, stderr, returncode)``; the code is None when the hard
+    timeout hit (output discarded).
+    """
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(cwd),
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=timeout_seconds
+        )
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return "", "", None
+    return (
+        stdout.decode("utf-8", errors="replace"),
+        stderr.decode("utf-8", errors="replace"),
+        proc.returncode,
+    )
+
 
 async def run_probe(
     vibe_home: Path,
@@ -566,64 +787,59 @@ async def run_probe(
     candidate_id: str,
     run_dir: Path,
     *,
+    thinking: str = "",
     max_price_usd: float = 0.50,
     time_limit_seconds: float = 120.0,
     vibe_bin: str = "vibex",
 ) -> ProbeResult:
     """Run a single probe: stage harness, spawn headless vibe, collect trajectory.
 
-    Uses `vibex -p <task> --output json` in a temp workspace with the
-    candidate harness mounted via VIBE_HARNESS_DIR env var.
+    The probe is a ``vibex -p <task> --output json`` run in a temp workspace
+    with the candidate harness mounted via ``VIBE_HARNESS_DIR``. Cost comes
+    from the run's ``export.json``; the probe's sessions stay inside the run
+    directory, out of the shared session store.
     """
-    import asyncio
-    import os
-    import time
-
     start = time.monotonic()
     ws = Path(tempfile.mkdtemp(prefix=f"h2-probe-{candidate_id}-"))
-    trajectory_path = run_dir / f"trajectory-{candidate_id}.jsonl"
+    cand_dir = run_dir / candidate_id
+    export_dir = cand_dir / "export"
+    raw_path = cand_dir / "output.json"
+    trajectory_path = cand_dir / "trajectory.txt"
 
     try:
         # Stage the candidate harness
         stage_harness_workspace(candidate_files, ws)
+        cand_dir.mkdir(parents=True, exist_ok=True)
 
-        # Build environment: point vibe at the candidate harness
-        env = {
-            "PATH": os.environ.get("PATH", ""),
-            "HOME": os.environ.get("HOME", ""),
-            "VIBE_HOME": str(vibe_home),
-            "VIBE_HARNESS_DIR": str(ws / "harness"),
-            "VIBEX_MODE": "1",
-        }
-        # Allowlist: only pass through API keys
-        for key in os.environ:
-            if any(suffix in key.upper() for suffix in ("_API_KEY", "_TOKEN", "_SECRET")):
-                env[key] = os.environ[key]
+        # Build environment: point vibe at the candidate harness, and keep
+        # the probe's sessions beside its artifacts, not in the shared store.
+        env = _headless_env(
+            vibe_home=vibe_home,
+            harness_dir=ws / "harness",
+            session_log_dir=cand_dir / "sessions",
+        )
 
         # Spawn headless vibe
         cmd = [
             vibe_bin,
-            "-p", task,
-            "--output", "json",
-            "--max-price", str(max_price_usd),
-            "--time-limit", str(time_limit_seconds),
+            "-p",
+            task,
+            "--output",
+            "json",
+            "--output-dir",
+            str(export_dir),
+            "--max-price",
+            str(max_price_usd),
+            "--time-limit",
+            str(time_limit_seconds),
         ]
+        if thinking:
+            cmd += ["--thinking", thinking]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(ws),
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        stdout, stderr_text, returncode = await _run_headless(
+            cmd, cwd=ws, env=env, timeout_seconds=time_limit_seconds + 30
         )
-
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=time_limit_seconds + 30
-            )
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+        if returncode is None:
             return ProbeResult(
                 candidate_id=candidate_id,
                 verdict="unavailable",
@@ -635,27 +851,22 @@ async def run_probe(
 
         duration = time.monotonic() - start
 
-        # Write raw output as trajectory
-        output_text = stdout.decode("utf-8", errors="replace")
-        trajectory_path.write_text(output_text, encoding="utf-8")
-
-        # Extract cost from output
-        cost = extract_cost_from_jsonl(trajectory_path)
-
-        # Render trajectory for judge
-        trajectory = render_trajectory(trajectory_path)
-        if not trajectory or trajectory == "[NO TRAJECTORY]":
-            # Try parsing as plain text output
-            trajectory = output_text[:50_000]
+        # Keep the raw history next to the artifacts, and the rendered
+        # trajectory the judge reads.
+        raw_path.write_text(stdout, encoding="utf-8")
+        events = parse_headless_history(stdout)
+        trajectory_path.write_text(render_events(events), encoding="utf-8")
 
         return ProbeResult(
             candidate_id=candidate_id,
             verdict="unavailable",  # Judge hasn't scored yet
             score=0.0,
-            cost_usd=cost,
+            cost_usd=cost_from_export(export_dir / "export.json"),
             duration_seconds=duration,
             trajectory_path=str(trajectory_path),
-            error="" if proc.returncode == 0 else f"Exit code {proc.returncode}: {stderr.decode('utf-8', errors='replace')[:500]}",
+            error=""
+            if returncode == 0
+            else f"Exit code {returncode}: {stderr_text[:500]}",
         )
 
     except Exception as exc:
@@ -673,10 +884,12 @@ async def run_probe(
 
 # ─── Headless LLM Calls (proposer + judge via vibex -p) ─────────────────
 
+
 async def call_headless_llm(
     prompt: str,
     *,
     system_prompt: str = "",
+    thinking: str = "",
     max_price_usd: float = 0.25,
     time_limit_seconds: float = 60.0,
     vibe_bin: str = "vibex",
@@ -686,23 +899,9 @@ async def call_headless_llm(
 
     Returns the raw text output. Used for proposer and judge calls.
     """
-    import asyncio
-    import os
-    import tempfile
-
     ws = Path(tempfile.mkdtemp(prefix="h2-llm-"))
     try:
-        env = {
-            "PATH": os.environ.get("PATH", ""),
-            "HOME": os.environ.get("HOME", ""),
-        }
-        if vibe_home:
-            env["VIBE_HOME"] = str(vibe_home)
-        env["VIBEX_MODE"] = "1"
-        # Allowlist API keys
-        for key in os.environ:
-            if any(suffix in key.upper() for suffix in ("_API_KEY", "_TOKEN", "_SECRET")):
-                env[key] = os.environ[key]
+        env = _headless_env(vibe_home=vibe_home)
 
         # Build the full prompt
         full_prompt = prompt
@@ -711,31 +910,24 @@ async def call_headless_llm(
 
         cmd = [
             vibe_bin,
-            "-p", full_prompt,
-            "--output", "text",
-            "--max-price", str(max_price_usd),
-            "--time-limit", str(time_limit_seconds),
-            "--max-turns", "1",
+            "-p",
+            full_prompt,
+            "--output",
+            "text",
+            "--max-price",
+            str(max_price_usd),
+            "--time-limit",
+            str(time_limit_seconds),
+            "--max-turns",
+            "1",
         ]
+        if thinking:
+            cmd += ["--thinking", thinking]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(ws),
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        stdout, _, _ = await _run_headless(
+            cmd, cwd=ws, env=env, timeout_seconds=time_limit_seconds + 15
         )
-
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=time_limit_seconds + 15
-            )
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            return ""
-
-        return stdout.decode("utf-8", errors="replace")
+        return stdout
 
     except Exception:
         return ""
@@ -763,8 +955,7 @@ def build_proposer_prompt(
 ) -> str:
     """Build the user message for the proposer call."""
     files_text = "\n".join(
-        f"--- {path} ---\n{content[:3000]}"
-        for path, content in current_files.items()
+        f"--- {path} ---\n{content[:3000]}" for path, content in current_files.items()
     )
     return f"""## Current Harness Files
 {files_text}
@@ -777,9 +968,23 @@ Propose {max_candidates} alternative harness configurations that would help an
 agent complete this task better. Return a JSON array of edit sets."""
 
 
+def _valid_edits(item: Any) -> dict[str, str]:
+    """Keep only string-to-string entries whose paths a proposal may edit."""
+    if not isinstance(item, dict):
+        return {}
+    edits: dict[str, str] = {}
+    for k, v in item.items():
+        if (
+            isinstance(k, str)
+            and isinstance(v, str)
+            and validate_proposal_path(k) is None
+        ):
+            edits[k] = v
+    return edits
+
+
 def parse_proposer_response(response_text: str) -> list[dict[str, str]]:
     """Parse the proposer's JSON array response."""
-    import re
     json_match = re.search(r"\[.*\]", response_text, re.DOTALL)
     if not json_match:
         return []
@@ -789,16 +994,9 @@ def parse_proposer_response(response_text: str) -> list[dict[str, str]]:
             return []
         result = []
         for item in data:
-            if isinstance(item, dict):
-                # Validate: only string values, only allowed paths
-                edits = {}
-                for k, v in item.items():
-                    if isinstance(k, str) and isinstance(v, str):
-                        err = validate_harness_path(k)
-                        if err is None:
-                            edits[k] = v
-                if edits:
-                    result.append(edits)
+            edits = _valid_edits(item)
+            if edits:
+                result.append(edits)
         return result
     except (json.JSONDecodeError, TypeError):
         return []

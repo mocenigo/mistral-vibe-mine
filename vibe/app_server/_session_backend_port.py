@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 from pydantic import JsonValue
 
 if TYPE_CHECKING:
+    from vibe.core.config import VibeConfigSchema
     from vibe.setup.auth._oidc_migration import OidcMigrationEligibility
 
 from vibe.app_server._config_errors import UserConfigError
@@ -636,6 +637,16 @@ class SessionBackendEventDrain(Protocol):
     """Optional ordering barrier for events bridged through the Vibe Host."""
 
     async def flush_events(self) -> None: ...
+
+
+@runtime_checkable
+class SessionBackendConfigView(Protocol):
+    """Optional config access for RPCs that read the session's config (e.g.
+    the H2 harness commands reading the active model's prompt).
+    """
+
+    @property
+    def config(self) -> VibeConfigSchema: ...
 
 
 @runtime_checkable

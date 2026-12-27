@@ -103,19 +103,46 @@ def load_prompt(
     )
 
 
+def load_harness_prompt(directory: Path) -> str | None:
+    """Compose a harness directory's prompt: its files, in a fixed order.
+
+    The harness (ADR 0026) is the directory of prompt files PPC manages.
+    ``systemprompt.md`` is required for the harness to apply at all;
+    ``tool_guidance.md`` and ``guardrails.md`` are appended when present and
+    non-empty, so PPC edits to them reach the sessions that load the harness.
+    """
+    system = directory / "systemprompt.md"
+    if not system.is_file():
+        return None
+    parts = [system.read_text(encoding="utf-8")]
+    for extra in ("tool_guidance.md", "guardrails.md"):
+        path = directory / extra
+        if path.is_file():
+            content = path.read_text(encoding="utf-8").strip()
+            if content:
+                parts.append(content)
+    return "\n\n".join(parts)
+
+
 def load_system_prompt(prompt_id: str) -> str:
     _validate_prompt_id(prompt_id, "system_prompt_id")
 
-    # VIBE_HARNESS_DIR override: when set (by H2 probe runner), read the
-    # system prompt from the candidate harness directory instead of builtins.
-    # This is how probe processes test candidate harnesses without touching
-    # the live config.
     import os
+
+    # A harness directory overrides the built-in prompt. Two sources, in
+    # order: VIBE_HARNESS_DIR (an H2 probe's candidate harness), then the
+    # live harness under VIBE_HOME when running as Vibex. This is how the
+    # PPC loop closes: /h2 init, load, reset and adopt change the live
+    # harness, and the next session picks it up here.
     harness_dir = os.environ.get("VIBE_HARNESS_DIR", "")
+    if not harness_dir and os.environ.get("VIBEX_MODE") == "1":
+        from vibe.core.paths import VIBE_HOME
+
+        harness_dir = str(VIBE_HOME.path / "harness")
     if harness_dir:
-        candidate = Path(harness_dir) / "systemprompt.md"
-        if candidate.is_file():
-            return candidate.read_text(encoding="utf-8")
+        composed = load_harness_prompt(Path(harness_dir))
+        if composed is not None:
+            return composed
 
     builtins: dict[str, Path] = {p.name.lower(): p.path for p in SystemPrompt}
     # Experiment variants may reference bundled .md files not in the enum.
