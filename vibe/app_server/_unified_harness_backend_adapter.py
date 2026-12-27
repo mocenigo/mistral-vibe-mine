@@ -17987,10 +17987,15 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         except Exception:
             pass
 
+        await self._apply_written_config()
+
         from vibe.app_server.protocol import ConfigWriteResponse
 
         return SessionBackendResult(
-            response=ConfigWriteResponse(applied=True),
+            response=ConfigWriteResponse(
+                runtime=self._runtime,
+                status=self._mutation_status(),
+            ),
         )
 
     async def _clear_vibex_level(
