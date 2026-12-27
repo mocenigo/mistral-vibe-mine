@@ -5,6 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def _vibe_dir_name() -> str:
+    """The local project directory name: .vibex when VIBEX_MODE=1, else .vibe."""
+    import os
+    return ".vibex" if os.environ.get("VIBEX_MODE") == "1" else ".vibe"
+
+
 def _safe_is_dir(path: Path) -> bool:
     try:
         return path.is_dir()
@@ -25,7 +31,7 @@ def dedup_paths(paths: Iterable[Path]) -> list[Path]:
     return [p for i, p in enumerate(resolved) if p not in resolved[:i]]
 
 
-_VIBE_DIR = Path(".vibe")
+_VIBE_DIR = Path(_vibe_dir_name())
 _TOOLS_SUBDIR = _VIBE_DIR / "tools"
 _VIBE_SKILLS_SUBDIR = _VIBE_DIR / "skills"
 _PLUGINS_SUBDIR = _VIBE_DIR / "plugins"

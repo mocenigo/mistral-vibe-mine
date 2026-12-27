@@ -27,6 +27,7 @@ from vibe.core.paths import (
     find_local_config_dirs,
 )
 from vibe.core.paths._managed_trust import is_link_or_junction, managed_path_refusal
+from vibe.core.paths._local_config_files import _vibe_dir_name
 from vibe.core.trusted_folders import TrustedFoldersManager, trusted_folders_manager
 from vibe.observability.logging import logger
 from vibe.utils.agents_md import AgentsMdDoc, agents_md_text
@@ -230,7 +231,7 @@ class HarnessFilesManager:
     def config_file(self) -> Path | None:
         workdir = self._trusted_workdir
         if workdir is not None:
-            candidate = workdir / ".vibe" / "config.toml"
+            candidate = workdir / _vibe_dir_name() / "config.toml"
             if candidate.is_file():
                 return candidate
         if "user" in self.sources:
@@ -258,7 +259,7 @@ class HarnessFilesManager:
     @property
     def project_hook_files(self) -> list[Path]:
         """The open projects' ``.vibe/hooks.toml``, read before the user's."""
-        return [root / ".vibe" / "hooks.toml" for root in self.project_roots]
+        return [root / _vibe_dir_name() / "hooks.toml" for root in self.project_roots]
 
     @property
     def user_hook_file(self) -> Path | None:
@@ -363,7 +364,7 @@ class HarnessFilesManager:
         return [
             candidate
             for root in self.project_roots
-            if (candidate := root / ".vibe" / "prompts").is_dir()
+            if (candidate := root / _vibe_dir_name() / "prompts").is_dir()
         ]
 
     @property

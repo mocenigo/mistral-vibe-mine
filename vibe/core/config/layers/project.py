@@ -88,7 +88,8 @@ class ProjectConfigLayer(BaseTomlConfigLayer):
 
     @property
     def _target_path(self) -> Path:
-        return self._config_file_path or (self._root / ".vibe" / "config.toml")
+        from vibe.core.paths._local_config_files import _vibe_dir_name
+        return self._config_file_path or (self._root / _vibe_dir_name() / "config.toml")
 
     async def _save_to_store(self, next_config: RawConfig) -> str:
         fingerprint = await super()._save_to_store(next_config)
@@ -121,11 +122,12 @@ def project_config_candidates(root: Path) -> list[Path]:
     file is the project config.
     """
     stop = VIBE_HOME.path.parent
+    from vibe.core.paths._local_config_files import _vibe_dir_name
     candidates: list[Path] = []
     for directory in [root, *root.parents]:
         if directory == stop:
             break
-        candidates.append(directory / ".vibe" / "config.toml")
+        candidates.append(directory / _vibe_dir_name() / "config.toml")
     return candidates
 
 
