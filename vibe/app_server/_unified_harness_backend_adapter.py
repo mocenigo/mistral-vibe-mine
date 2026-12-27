@@ -17881,6 +17881,15 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if os.environ.get("VIBEX_MODE") == "1" and is_vibex_level(
                 params.reasoning_effort
             ):
+                # A pick that also switches models must not lose the switch:
+                # the level alone would retune the current model. Apply the
+                # model first, then the level, so its clamped effort and the
+                # thinking write land on the new model.
+                if params.model_alias:
+                    model_only = params.model_copy(update={"reasoning_effort": None})
+                    level_only = params.model_copy(update={"model_alias": None})
+                    await self.write_model_config(model_only)
+                    return await self.write_model_config(level_only)
                 return await self._write_vibex_level(params)
             # As the config saves it, so checks against the saved level match.
             level = standard_thinking_level(params.reasoning_effort)
