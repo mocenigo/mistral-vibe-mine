@@ -417,3 +417,255 @@ def read_ledger(vibe_home: Path, limit: int = 50) -> list[dict[str, Any]]:
                 except json.JSONDecodeError:
                     pass
     return entries[-limit:]
+
+
+# ─── Probe Runner (Phase 2) ──────────────────────────────────────────────
+
+@dataclass
+class ProbeResult:
+    """Result of running a probe with a candidate harness."""
+    candidate_id: str
+    verdict: str          # "pass" | "partial" | "fail" | "unavailable"
+    score: float          # 0.0 - 1.0
+    cost_usd: float
+    duration_seconds: float
+    evidence: list[str] = field(default_factory=list)
+    error: str = ""
+    trajectory_path: str = ""
+
+
+def stage_harness_workspace(
+    harness_files: dict[str, str], workspace: Path
+) -> None:
+    """Write harness files into a probe workspace."""
+    harness_subdir = workspace / "harness"
+    harness_subdir.mkdir(parents=True, exist_ok=True)
+    for relpath, content in harness_files.items():
+        dest = harness_subdir / relpath
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+
+
+def render_trajectory(jsonl_path: Path, max_obs: int = 50_000, max_total: int = 100_000) -> str:
+    """Render a JSONL event stream as a clipped text trajectory for the judge."""
+    lines: list[str] = []
+    total = 0
+    if not jsonl_path.exists():
+        return "[NO TRAJECTORY]"
+    with open(jsonl_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            event_type = event.get("type", "unknown")
+            if event_type == "tool_call":
+                name = event.get("name", "?")
+                args = json.dumps(event.get("arguments", {}))[:4000]
+                entry = f"[ACTION] {name}({args})"
+            elif event_type == "tool_result":
+                text = str(event.get("content", ""))[:max_obs]
+                entry = f"[OBSERVATION] {text}"
+            elif event_type == "error":
+                entry = f"[ERROR] {event.get('message', '')}"
+            elif event_type == "assistant":
+                text = str(event.get("content", ""))[:max_obs]
+                entry = f"[ASSISTANT] {text}"
+            else:
+                continue
+            if total + len(entry) > max_total:
+                lines.append("[TRUNCATED]")
+                break
+            lines.append(entry)
+            total += len(entry)
+    return "\n".join(lines)
+
+
+def extract_cost_from_jsonl(jsonl_path: Path) -> float:
+    """Sum usage.cost.total across all JSONL events."""
+    total = 0.0
+    if not jsonl_path.exists():
+        return 0.0
+    with open(jsonl_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+                usage = event.get("usage", {})
+                cost = usage.get("cost", {})
+                if isinstance(cost, dict):
+                    total += float(cost.get("total", 0.0))
+                elif isinstance(cost, (int, float)):
+                    total += float(cost)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                continue
+    return round(total, 6)
+
+
+JUDGE_SYSTEM_PROMPT = """You are a strict evaluator of AI agent trajectories.
+
+Given a task description and the agent's trajectory (actions, observations,
+assistant messages), judge whether the agent successfully completed the task.
+
+Respond with ONLY a JSON object:
+{
+  "verdict": "pass" | "partial" | "fail" | "unavailable",
+  "score": <float 0.0-1.0>,
+  "evidence": ["<verbatim quote 1>", "<verbatim quote 2>"]
+}
+
+- "pass": task fully completed, deliverable is correct
+- "partial": some progress made but incomplete or flawed
+- "fail": task not completed, wrong approach, or harmful output
+- "unavailable": cannot judge (empty trajectory, missing information)
+
+Evidence must be verbatim quotes from the trajectory supporting your verdict.
+"""
+
+
+def build_judge_prompt(task: str, trajectory: str) -> str:
+    """Build the user message for the judge call."""
+    return f"## Task\n{task}\n\n## Trajectory\n{trajectory}\n\n## Your Judgment (JSON only)"
+
+
+def parse_judge_response(response_text: str) -> dict[str, Any]:
+    """Parse the judge's JSON response. Returns dict with verdict/score/evidence."""
+    import re
+    # Try to extract JSON from the response (may be wrapped in markdown)
+    json_match = re.search(r"\{.*\}", response_text, re.DOTALL)
+    if not json_match:
+        return {"verdict": "unavailable", "score": 0.0, "evidence": [],
+                "notes": "No JSON found in judge response"}
+    try:
+        data = json.loads(json_match.group())
+        verdict = data.get("verdict", "unavailable")
+        if verdict not in ("pass", "partial", "fail", "unavailable"):
+            verdict = "unavailable"
+        score = float(data.get("score", 0.0))
+        score = max(0.0, min(1.0, score))
+        evidence = data.get("evidence", [])
+        if not isinstance(evidence, list):
+            evidence = []
+        return {"verdict": verdict, "score": score, "evidence": evidence[:5]}
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        return {"verdict": "unavailable", "score": 0.0, "evidence": [],
+                "notes": f"Parse error: {exc}"}
+
+
+# ─── Probe Execution (Phase 2) ───────────────────────────────────────────
+
+async def run_probe(
+    vibe_home: Path,
+    candidate_files: dict[str, str],
+    task: str,
+    candidate_id: str,
+    run_dir: Path,
+    *,
+    max_price_usd: float = 0.50,
+    time_limit_seconds: float = 120.0,
+    vibe_bin: str = "vibex",
+) -> ProbeResult:
+    """Run a single probe: stage harness, spawn headless vibe, collect trajectory.
+
+    Uses `vibex -p <task> --output json` in a temp workspace with the
+    candidate harness mounted via VIBE_HARNESS_DIR env var.
+    """
+    import asyncio
+    import os
+    import time
+
+    start = time.monotonic()
+    ws = Path(tempfile.mkdtemp(prefix=f"h2-probe-{candidate_id}-"))
+    trajectory_path = run_dir / f"trajectory-{candidate_id}.jsonl"
+
+    try:
+        # Stage the candidate harness
+        stage_harness_workspace(candidate_files, ws)
+
+        # Build environment: point vibe at the candidate harness
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": os.environ.get("HOME", ""),
+            "VIBE_HOME": str(vibe_home),
+            "VIBE_HARNESS_DIR": str(ws / "harness"),
+            "VIBEX_MODE": "1",
+        }
+        # Allowlist: only pass through API keys
+        for key in os.environ:
+            if any(suffix in key.upper() for suffix in ("_API_KEY", "_TOKEN", "_SECRET")):
+                env[key] = os.environ[key]
+
+        # Spawn headless vibe
+        cmd = [
+            vibe_bin,
+            "-p", task,
+            "--output", "json",
+            "--max-price", str(max_price_usd),
+            "--time-limit", str(time_limit_seconds),
+        ]
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(ws),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=time_limit_seconds + 30
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return ProbeResult(
+                candidate_id=candidate_id,
+                verdict="unavailable",
+                score=0.0,
+                cost_usd=0.0,
+                duration_seconds=time.monotonic() - start,
+                error=f"Probe timed out after {time_limit_seconds}s",
+            )
+
+        duration = time.monotonic() - start
+
+        # Write raw output as trajectory
+        output_text = stdout.decode("utf-8", errors="replace")
+        trajectory_path.write_text(output_text, encoding="utf-8")
+
+        # Extract cost from output
+        cost = extract_cost_from_jsonl(trajectory_path)
+
+        # Render trajectory for judge
+        trajectory = render_trajectory(trajectory_path)
+        if not trajectory or trajectory == "[NO TRAJECTORY]":
+            # Try parsing as plain text output
+            trajectory = output_text[:50_000]
+
+        return ProbeResult(
+            candidate_id=candidate_id,
+            verdict="unavailable",  # Judge hasn't scored yet
+            score=0.0,
+            cost_usd=cost,
+            duration_seconds=duration,
+            trajectory_path=str(trajectory_path),
+            error="" if proc.returncode == 0 else f"Exit code {proc.returncode}: {stderr.decode('utf-8', errors='replace')[:500]}",
+        )
+
+    except Exception as exc:
+        return ProbeResult(
+            candidate_id=candidate_id,
+            verdict="unavailable",
+            score=0.0,
+            cost_usd=0.0,
+            duration_seconds=time.monotonic() - start,
+            error=str(exc),
+        )
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
