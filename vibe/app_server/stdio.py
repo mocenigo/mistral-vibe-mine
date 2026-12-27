@@ -216,7 +216,14 @@ def _builtin_plugin_roots(args: argparse.Namespace) -> list[Path]:
     return [packaged_cli_plugin_root(), *args.additional_builtin_plugin_roots]
 
 
-_PROCESS_TITLE = "vibe-app-server"
+def _process_title() -> str:
+    """Process title: vibex-app-server when VIBEX_MODE is set, else vibe-app-server."""
+    import os
+    if os.environ.get("VIBEX_MODE") == "1":
+        return "vibex-app-server"
+    return "vibe-app-server"
+
+
 _INTERNAL_MALLOC_ARENA_MARKER = "VIBE_INTERNAL_MALLOC_ARENA_DEFAULT"
 
 
@@ -236,7 +243,7 @@ def _set_process_title() -> None:
     try:
         import setproctitle
 
-        setproctitle.setproctitle(_PROCESS_TITLE)
+        setproctitle.setproctitle(_process_title())
     except Exception:
         pass
 

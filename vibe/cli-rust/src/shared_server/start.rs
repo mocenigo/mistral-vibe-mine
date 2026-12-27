@@ -32,6 +32,28 @@ pub struct SharedLaunch {
 /// `stdin_tty`: whether stdin was a terminal when the process started, before a piped prompt
 /// was read.
 pub async fn start_server(launch: &Launch, cwd: &str, stdin_tty: bool) -> Result<Started> {
+    // VIBE_APP_SERVER_CMD is an explicit override: always spawn a private
+    // child, never connect to a shared server. This is how the vibex wrapper
+    // forces isolation from the original vibe's app server.
+    if std::env::var_os("VIBE_APP_SERVER_CMD").is_some() {
+        tracing::debug!("VIBE_APP_SERVER_CMD set, forcing private app server");
+        let (client, child, notifications, crash_rx) = match Client::spawn(launch.clone()).await {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                crate::startup::failure::log_spawn(&error);
+                return Err(error.context("spawn app-server"));
+            }
+        };
+        return Ok(Started {
+            client: Arc::new(client),
+            server: ServerHandle::Process(child),
+            notifications,
+            crash_rx,
+            pre_initialized: None,
+            shared: None,
+        });
+    }
+
     let shared = match gates::shared_build_from_process(stdin_tty) {
         Ok(build) => {
             let attempted = super::connect(launch, &build, cwd).await;
