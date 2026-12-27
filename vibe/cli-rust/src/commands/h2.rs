@@ -107,20 +107,20 @@ fn format_response(subcommand: &str, response: &Value) -> String {
             let empty: Vec<Value> = vec![];
             let saves = response.get("saves").and_then(|v| v.as_array()).unwrap_or(&empty).len();
             let backups = response.get("backups").and_then(|v| v.as_array()).unwrap_or(&empty).len();
-            format!("Harness digest: {digest}\nMatches factory: {matches}\nSaves: {saves}, Backups: {backups}")
+            format!("Harness digest: `{digest}`  \nMatches factory: {matches}  \nSaves: {saves}, Backups: {backups}")
         }
         "list" => {
             let empty: Vec<Value> = vec![];
             let saves = response.get("saves").and_then(|v| v.as_array()).unwrap_or(&empty).len();
             let backups = response.get("backups").and_then(|v| v.as_array()).unwrap_or(&empty).len();
             let runs = response.get("runs").and_then(|v| v.as_array()).unwrap_or(&empty).len();
-            format!("Saves: {saves}, Backups: {backups}, Runs: {runs}")
+            format!("Saves: {saves} · Backups: {backups} · Runs: {runs}")
         }
         "run" => {
             let run_id = response.get("runId").and_then(|v| v.as_str()).unwrap_or("");
             let winner = response.get("winner").and_then(|v| v.as_str()).unwrap_or("none");
             let cost = response.get("totalCostUsd").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            format!("Run {run_id}: winner={winner}, cost=${cost:.4}\nUse /h2 adopt {run_id} to apply.")
+            format!("Run `{run_id}`: winner={winner}, cost=${cost:.4}  \nUse `/h2 adopt {run_id}` to apply.")
         }
         _ => message.to_string(),
     }
@@ -128,18 +128,18 @@ fn format_response(subcommand: &str, response: &Value) -> String {
 
 fn show_usage(app: &mut App) {
     let text = concat!(
-        "Usage: /h2 <subcommand> [args]\n",
+        "Usage: `/h2 <subcommand> [args]`\n",
         "\n",
-        "init              Initialize harness from current prompts\n",
-        "status            Show current harness status\n",
-        "save <name>       Snapshot current harness as named save\n",
-        "load <name>       Load a named save (backs up current)\n",
-        "reset [backup-id] Restore from backup or factory defaults\n",
-        "list              List saves, backups, and runs\n",
-        "run <task>        Run optimization loop on a task\n",
-        "adopt <run-id>    Adopt a run's results into live harness\n",
-        "report <run-id>   Show run report",
+        "- `init` — Initialize harness from current prompts\n",
+        "- `status` — Show current harness status\n",
+        "- `save <name>` — Snapshot current harness as named save\n",
+        "- `load <name>` — Load a named save (backs up current)\n",
+        "- `reset [backup-id]` — Restore from backup or factory defaults\n",
+        "- `list` — List saves, backups, and runs\n",
+        "- `run <task>` — Run optimization loop on a task\n",
+        "- `adopt <run-id>` — Adopt a run's results into live harness\n",
+        "- `report <run-id>` — Show run report",
     );
     let id = crate::commands::submission::new_message_id();
-    local::add_command_status(&mut app.view.transcript, &id, text);
+    local::add_command_result(&mut app.view.transcript, &id, text);
 }
