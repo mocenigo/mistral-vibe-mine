@@ -28,7 +28,7 @@ pub fn blocked_hint(source: &MCPSourceSummary) -> Row {
         before: format!(
             "This connector needs {need}, but your API key only gives access to shared connectors. Run "
         ),
-        key: "vibe --setup".to_owned(),
+        key: format!("{} --setup", crate::utils::vibex::bin_name()),
         after: " and create a new API key from the link it shows.".to_owned(),
     }
 }

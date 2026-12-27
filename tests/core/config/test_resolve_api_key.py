@@ -377,9 +377,11 @@ class TestMissingAPIKeyErrorOidcMessaging:
         assert raised.value.oidc_unreadable is None
         assert raised.value.env_key == "MISTRAL_API_KEY"
         assert raised.value.provider_name == "mistral"
+        from vibe.config_values import cli_name
+
         assert str(raised.value) == (
             "Your Mistral sign-in has expired. "
-            "Run `vibe --setup` to sign in again, then retry "
+            f"Run `{cli_name()} --setup` to sign in again, then retry "
             "(or export MISTRAL_API_KEY in the environment for unattended runs)."
         )
 

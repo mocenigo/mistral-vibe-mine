@@ -136,7 +136,8 @@ pub async fn terminate(
         if wait_until_free(&entry.lock, wait).await {
             writeln!(
                 out,
-                "Ended pid {pid}. `vibe --resume` lists its sessions to resume."
+                "Ended pid {pid}. `{}` lists its sessions to resume.",
+                crate::utils::vibex::bin_name()
             )?;
             return Ok(true);
         }

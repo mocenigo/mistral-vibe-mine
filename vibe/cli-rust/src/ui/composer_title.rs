@@ -63,10 +63,15 @@ pub fn title(app: &App, width: u16) -> Title {
         true => 0,
         false => gap + thinking_letter_width + thinking.width(),
     };
+    // The vibex fork leads the title with its name, so its terminal is told apart from vibe's.
+    let badge = crate::utils::vibex::is_vibex()
+        .then(|| Span::styled("vibex", theme::text(theme::primary())));
+    let badge_cells =
+        badge.as_ref().map_or(0, Span::width) + usize::from(badge.is_some()) * SEP.width();
     // The border keeps a corner of its own on each side of the title.
     let room = (width as usize).saturating_sub(2);
     let sep = if mode_width == 0 { "" } else { SEP };
-    let fixed = 1 + mode_width + 1 + cells(&model_letter);
+    let fixed = 1 + badge_cells + mode_width + 1 + cells(&model_letter);
     let forms = [
         (name.to_owned(), thinking),
         (name.to_owned(), ""),
@@ -79,7 +84,11 @@ pub fn title(app: &App, width: u16) -> Title {
             fixed + name.width() + thinking_cells(thinking) + sep.width() <= room
         });
     let mut spans = vec![Span::raw(" ")];
-    let mut model_cells = (1, 0);
+    if let Some(badge) = badge {
+        spans.push(badge);
+        spans.push(Span::styled(SEP, theme::muted_style()));
+    }
+    let mut model_cells = ((1 + badge_cells) as u16, 0);
     let mut thinking_width = 0;
     if let Some((name, thinking)) = chosen {
         model_cells.1 = (cells(&model_letter) + name.width() + thinking_cells(thinking)) as u16;

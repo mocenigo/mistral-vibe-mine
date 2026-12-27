@@ -58,4 +58,5 @@ pub mod text;
 pub mod text_diff;
 pub mod tls;
 pub mod transcript_cache;
+pub mod vibex;
 pub mod whats_new_cache;

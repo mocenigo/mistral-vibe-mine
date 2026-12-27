@@ -25,6 +25,7 @@ from vibe.config_values import (
     SpeechOutputFormat,
     ThinkingLevel,
     TranscriptionEncoding,
+    cli_name,
 )
 from vibe.core.config._defaults import (
     DEFAULT_MISTRAL_BROWSER_AUTH_API_BASE_URL,
@@ -40,20 +41,22 @@ logger = logging.getLogger(__name__)
 
 _CLI_OIDC_SIGN_IN_EXPIRED_TEMPLATE = (
     "Your Mistral sign-in has expired. "
-    "Run `vibe --setup` to sign in again, then retry "
+    "Run `{cli} --setup` to sign in again, then retry "
     "(or export {env_key} in the environment for unattended runs)."
 )
 _CLI_OIDC_SIGN_IN_EXPIRED_SHELL_IGNORED_TEMPLATE = (
     "Your Mistral sign-in has expired. "
-    "Run `vibe --setup` to sign in again, then retry "
+    "Run `{cli} --setup` to sign in again, then retry "
     "(or use your shell {env_key} with `VIBE_AUTH_MECHANISM=api_key` for one run "
     "or `/logout`)."
 )
 CLI_OIDC_SIGN_IN_EXPIRED_MESSAGE = _CLI_OIDC_SIGN_IN_EXPIRED_TEMPLATE.format(
-    env_key="MISTRAL_API_KEY"
+    env_key="MISTRAL_API_KEY", cli=cli_name()
 )
 CLI_OIDC_SIGN_IN_EXPIRED_SHELL_IGNORED_MESSAGE = (
-    _CLI_OIDC_SIGN_IN_EXPIRED_SHELL_IGNORED_TEMPLATE.format(env_key="MISTRAL_API_KEY")
+    _CLI_OIDC_SIGN_IN_EXPIRED_SHELL_IGNORED_TEMPLATE.format(
+        env_key="MISTRAL_API_KEY", cli=cli_name()
+    )
 )
 
 
@@ -104,14 +107,16 @@ class MissingAPIKeyError(RuntimeError):
                     CLI_OIDC_SIGN_IN_EXPIRED_SHELL_IGNORED_MESSAGE
                     if env_key == "MISTRAL_API_KEY"
                     else _CLI_OIDC_SIGN_IN_EXPIRED_SHELL_IGNORED_TEMPLATE.format(
-                        env_key=env_key
+                        env_key=env_key, cli=cli_name()
                     )
                 )
             else:
                 message = (
                     CLI_OIDC_SIGN_IN_EXPIRED_MESSAGE
                     if env_key == "MISTRAL_API_KEY"
-                    else _CLI_OIDC_SIGN_IN_EXPIRED_TEMPLATE.format(env_key=env_key)
+                    else _CLI_OIDC_SIGN_IN_EXPIRED_TEMPLATE.format(
+                        env_key=env_key, cli=cli_name()
+                    )
                 )
         else:
             message = (

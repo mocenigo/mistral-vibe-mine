@@ -233,6 +233,10 @@ pub fn try_parse(args: Vec<std::ffi::OsString>, shared_commands: bool) -> Result
     use clap::{CommandFactory, FromArgMatches};
 
     let mut command = Cli::command();
+    // The vibex fork names itself in --version and --help; vibe keeps its own name.
+    if crate::utils::vibex::is_vibex() {
+        command = command.name("vibex");
+    }
     if !shared_commands {
         // A name no argument can match.
         for (name, unmatched) in [("status", "status\0"), ("stop", "stop\0")] {

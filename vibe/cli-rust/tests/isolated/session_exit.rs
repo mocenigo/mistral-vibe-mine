@@ -48,6 +48,7 @@ fn without_a_session_id_nothing_prints() {
 
 #[test]
 fn resume_lines_carry_richs_sgr_spans() {
+    std::env::remove_var("VIBEX_MODE");
     assert_eq!(
         session_resume_message(
             Some(&summary(
@@ -70,6 +71,7 @@ fn resume_lines_carry_richs_sgr_spans() {
 
 #[test]
 fn without_color_the_lines_are_plain() {
+    std::env::remove_var("VIBEX_MODE");
     assert_eq!(
         session_resume_message(
             Some(&summary(Some("abcd1234efgh"), TokenUsage::default())),
@@ -85,6 +87,7 @@ fn without_color_the_lines_are_plain() {
 
 #[test]
 fn a_fork_sharing_its_parents_suffix_resumes_by_its_own_id() {
+    std::env::remove_var("VIBEX_MODE");
     let fork = "019a6b10-0d22-7e45-9b1e-4f6a2c8d0e17";
     assert!(session_resume_message(
         Some(&summary(Some(fork), TokenUsage::default())),
@@ -163,4 +166,18 @@ fn orange_span_matches_richs_color_tiers() {
     assert!(!colors_enabled(true));
     std::env::remove_var("NO_COLOR");
     assert!(!colors_enabled(false));
+}
+
+#[test]
+fn vibex_mode_names_the_vibex_command() {
+    // One test, sequential: it mutates the process environment.
+    std::env::set_var("VIBEX_MODE", "1");
+    let message = session_resume_message(
+        Some(&summary(Some("abcd1234efgh"), TokenUsage::default())),
+        None,
+    );
+    std::env::remove_var("VIBEX_MODE");
+    assert!(message.contains("vibex --continue"));
+    assert!(message.contains("vibex --resume abcd1234efgh"));
+    assert!(!message.contains("vibe --continue"));
 }

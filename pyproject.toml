@@ -165,10 +165,6 @@ include = [
     # explicitly so Maturin does not filter its Python sources out.
     { path = "mistralai_vibe_local_harness/*", format = "wheel" },
     { path = "mistralai_vibe_local_harness/**/*", format = "wheel" },
-    # Entry point wrappers that sanitize sys.path before importing vibe.
-    { path = "vibex_launcher.py", format = "wheel" },
-    { path = "vibex_acp_launcher.py", format = "wheel" },
-    { path = "vibex_app_server_launcher.py", format = "wheel" },
 ]
 exclude = [
     "**/__pycache__/**",
@@ -178,9 +174,11 @@ exclude = [
 features = ["extension-module"]
 
 [project.scripts]
-vibex = "vibex_launcher:main"
-vibex-acp = "vibex_acp_launcher:main"
-vibex-app-server = "vibex_app_server_launcher:main"
+# Entry point wrappers that sanitize sys.path before importing vibe; they
+# live inside the package so every wheel ships them.
+vibex = "vibe._entrypoints.vibex_launcher:main"
+vibex-acp = "vibe._entrypoints.vibex_acp_launcher:main"
+vibex-app-server = "vibe._entrypoints.vibex_app_server_launcher:main"
 
 [tool.uv]
 constraint-dependencies = [

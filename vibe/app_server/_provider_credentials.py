@@ -32,6 +32,7 @@ from vibe.app_server._credential_command import (
     CredentialCommandError,
     CredentialCommandUnavailable,
 )
+from vibe.config_values import cli_name
 from vibe.core.config.models import (
     CLI_OIDC_SIGN_IN_EXPIRED_MESSAGE,
     CLI_OIDC_SIGN_IN_EXPIRED_SHELL_IGNORED_MESSAGE,
@@ -595,13 +596,13 @@ def _rejected_user_token_message(
         if shell_api_key_ignored:
             return (
                 "Your Mistral sign-in was rejected. "
-                "Run `vibe --setup` to sign in again, then retry "
+                f"Run `{cli_name()} --setup` to sign in again, then retry "
                 f"(or use your shell {env_var} with `VIBE_AUTH_MECHANISM=api_key` "
                 "for one run or `/logout`)."
             )
         return (
             "Your Mistral sign-in was rejected. "
-            "Run `vibe --setup` to sign in again, then retry."
+            f"Run `{cli_name()} --setup` to sign in again, then retry."
         )
     return "Your Mistral sign-in was rejected. Sign in again and retry."
 
@@ -688,14 +689,14 @@ def _credential_required(
             if cli_oidc and shell_api_key_ignored:
                 message = (
                     f"Your Mistral sign-in cannot be used for {provider.api_base}. "
-                    "Run `vibe --setup` to configure an API key, or use your shell "
+                    f"Run `{cli_name()} --setup` to configure an API key, or use your shell "
                     f"{env_var} with `VIBE_AUTH_MECHANISM=api_key` for one run or "
                     "`/logout`, then retry."
                 )
             elif cli_oidc:
                 message = (
                     f"Your Mistral sign-in cannot be used for {provider.api_base}. "
-                    f"Run `vibe --setup` to configure an API key or set {env_var}, "
+                    f"Run `{cli_name()} --setup` to configure an API key or set {env_var}, "
                     "then retry."
                 )
             else:
@@ -706,7 +707,7 @@ def _credential_required(
         case "missing":
             message = (
                 "You are not signed in to Mistral. "
-                "Run `vibe --setup` to sign in, then retry."
+                f"Run `{cli_name()} --setup` to sign in, then retry."
                 if cli_oidc
                 else "You are not signed in to Mistral. Sign in and retry."
             )

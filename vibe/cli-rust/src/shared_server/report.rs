@@ -54,7 +54,11 @@ pub fn unreadable_line(unreadable: &Unreadable) -> String {
 
 /// The command that resumes `session`.
 pub fn resume_line(session: &SharedSession) -> String {
-    format!("  vibe --resume {}", session.id)
+    format!(
+        "  {} --resume {}",
+        crate::utils::vibex::bin_name(),
+        session.id
+    )
 }
 
 /// Why an answer is a refusal, as the server said it.

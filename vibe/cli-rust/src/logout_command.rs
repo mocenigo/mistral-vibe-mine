@@ -31,8 +31,10 @@ pub struct LogoutResponse {
 pub fn cli_message(response: &LogoutResponse) -> String {
     match (response.signed_out, response.env_var_still_set.as_deref()) {
         (true, None) => {
-            "Signed out of Mistral Vibe. Run \"vibe\" or \"vibe --setup\" to sign in again."
-                .to_owned()
+            format!(
+            "Signed out of Mistral Vibe. Run \"{bin}\" or \"{bin} --setup\" to sign in again.",
+            bin = crate::utils::vibex::bin_name()
+        )
         }
         (true, Some(env_var)) => format!(
             "Cleared stored Mistral Vibe credentials, but {env_var} is still set in your shell environment. Run \"unset {env_var}\" to finish signing out."

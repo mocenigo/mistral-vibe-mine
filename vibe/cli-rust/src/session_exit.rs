@@ -72,9 +72,10 @@ pub fn session_resume_message(
     let usage = format_session_usage(summary.usage);
     // Each command alone on its line, so selecting the line copies just the command.
     let (on, off) = orange.map_or(("", ""), |code| (code, RESET));
+    let bin = crate::utils::vibex::bin_name();
     format!(
-        "\n{usage}\n\nTo continue this session, run:\n{on}vibe --continue{off}\n\
-         Or resume it by ID:\n{on}vibe --resume {session_id}{off}\n"
+        "\n{usage}\n\nTo continue this session, run:\n{on}{bin} --continue{off}\n\
+         Or resume it by ID:\n{on}{bin} --resume {session_id}{off}\n"
     )
 }
 
