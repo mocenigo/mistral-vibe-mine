@@ -21,18 +21,9 @@ def main() -> None:
     sys.path[:] = sanitized
 
     # 1. Unique home directory: everything vibex does lives in ~/.vibex/
-    #    Separate config, sessions, logs, sockets — zero sharing with vibe.
     vibex_home = Path.home() / ".vibex"
     vibex_home.mkdir(parents=True, exist_ok=True)
     os.environ["VIBE_HOME"] = str(vibex_home)
-
-    # 2. Share the session store so vibe sessions are resumable from vibex.
-    #    Both apps see all sessions; sessions can be resumed from either.
-    session_link = vibex_home / "logs" / "session" / "unified"
-    vibe_sessions = Path.home() / ".vibe" / "logs" / "session" / "unified"
-    if vibe_sessions.is_dir() and not session_link.exists():
-        session_link.parent.mkdir(parents=True, exist_ok=True)
-        session_link.symlink_to(vibe_sessions, target_is_directory=True)
 
     # 2. Force private app server via VIBE_APP_SERVER_CMD (gates override).
     bin_dir = Path(sys.prefix) / "bin"
