@@ -32,6 +32,9 @@ def main() -> None:
     if not app_server.exists():
         app_server = bin_dir / "vibe-app-server"
     os.environ["VIBE_APP_SERVER_CMD"] = str(app_server)
+    # Force a neutral cwd for the app server so it never imports from
+    # a source checkout directory.
+    os.environ["VIBE_APP_SERVER_CWD"] = sys.prefix
 
     # Set VIBEX_MODE so the app server loads config_vibex.toml overlay.
     invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
