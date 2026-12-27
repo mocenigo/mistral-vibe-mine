@@ -64,8 +64,14 @@ pub fn apply_event(app: &mut App, event: Event) {
         Ok(response) => {
             let message = format_response(&event.subcommand, &response);
             let ok = response.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-            let severity = if ok { Severity::Information } else { Severity::Warning };
-            crate::ui::notice::show(app, severity, &message, 6);
+            if ok && (message.contains('\n') || message.contains("**")) {
+                // Multi-line markdown: show in transcript for proper rendering
+                let id = crate::commands::submission::new_message_id();
+                local::add_command_result(&mut app.view.transcript, &id, &message);
+            } else {
+                let severity = if ok { Severity::Information } else { Severity::Warning };
+                crate::ui::notice::show(app, severity, &message, 6);
+            }
         }
         Err(error) => {
             crate::ui::notice::show(app, Severity::Error, &format!("h2/{} failed: {}", event.subcommand, error.message), 6);
@@ -111,10 +117,40 @@ fn format_response(subcommand: &str, response: &Value) -> String {
         }
         "list" => {
             let empty: Vec<Value> = vec![];
-            let saves = response.get("saves").and_then(|v| v.as_array()).unwrap_or(&empty).len();
-            let backups = response.get("backups").and_then(|v| v.as_array()).unwrap_or(&empty).len();
-            let runs = response.get("runs").and_then(|v| v.as_array()).unwrap_or(&empty).len();
-            format!("Saves: {saves} · Backups: {backups} · Runs: {runs}")
+            let saves = response.get("saves").and_then(|v| v.as_array()).unwrap_or(&empty);
+            let backups = response.get("backups").and_then(|v| v.as_array()).unwrap_or(&empty);
+            let runs = response.get("runs").and_then(|v| v.as_array()).unwrap_or(&empty);
+
+            let mut text = String::new();
+            if !saves.is_empty() {
+                text.push_str("**Saves:**\n");
+                for s in saves {
+                    let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                    let digest = s.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+                    let files = s.get("files").and_then(|v| v.as_u64()).unwrap_or(0);
+                    text.push_str(&format!("- `{name}` ({files} files, digest: `{digest}`)\n"));
+                }
+            }
+            if !backups.is_empty() {
+                text.push_str("**Backups:**\n");
+                for b in backups {
+                    let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                    let digest = b.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+                    text.push_str(&format!("- `{name}` (digest: `{digest}`)\n"));
+                }
+            }
+            if !runs.is_empty() {
+                text.push_str("**Runs:**\n");
+                for r in runs {
+                    if let Some(id) = r.as_str() {
+                        text.push_str(&format!("- `{id}`\n"));
+                    }
+                }
+            }
+            if text.is_empty() {
+                text = "No saves, backups, or runs.".to_string();
+            }
+            text
         }
         "run" => {
             let run_id = response.get("runId").and_then(|v| v.as_str()).unwrap_or("");
