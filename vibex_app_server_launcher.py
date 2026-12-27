@@ -1,4 +1,4 @@
-"""Vibex app-server entry point wrapper — sanitizes sys.path and cwd."""
+"""Vibex app-server entry point wrapper — isolated home, sanitized sys.path."""
 
 from __future__ import annotations
 
@@ -8,13 +8,16 @@ from pathlib import Path
 
 
 def main() -> None:
-    # Remove cwd from sys.path to prevent source checkouts shadowing
-    # the installed package.
+    # Remove cwd from sys.path.
     sanitized = [p for p in sys.path if p]
     sys.path[:] = sanitized
 
-    # Change cwd to the venv root so the app server never picks up
-    # a source checkout's vibe/ directory via the filesystem.
+    # Unique home: ~/.vibex (not ~/.vibe)
+    vibex_home = Path.home() / ".vibex"
+    vibex_home.mkdir(parents=True, exist_ok=True)
+    os.environ["VIBE_HOME"] = str(vibex_home)
+
+    # Neutral cwd.
     os.chdir(sys.prefix)
 
     from vibe.app_server.stdio import main as stdio_main
