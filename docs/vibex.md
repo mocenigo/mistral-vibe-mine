@@ -1,0 +1,162 @@
+# Vibex: persistence, freehand, and the harness2 loop
+
+Vibex is a fork of Mistral Vibe that runs beside it. The `vibex` binary sets
+`VIBEX_MODE=1` and `VIBE_HOME=~/.vibex`, so its config, harness, and logs live
+apart from vibe's `~/.vibe`. Session logs are the exception: both apps share
+`~/.vibe/logs/session`, so a session started in one is resumable from the
+other. Three mechanisms layer on top of stock vibe: two persistence levels in
+the thinking picker, and the harness2 (`/h2`) file-based harness with its
+optimization loop. This document describes each and how they interact.
+
+## Persistence — the `persistent` level
+
+`persistent` is a row in the thinking picker, next to low/medium/high/max. It
+is a prompt choice, not an effort level: picking it selects the `cli_autonomous`
+system prompt and stores the level. No base thinking level has to be set first.
+
+The prompt (`vibe/core/prompts/cli_autonomous.md`) instructs long-horizon
+autonomous work:
+
+- **Decide, don't ask.** Make project decisions yourself; backtrack when a
+  decision proves wrong; explore alternatives in parallel with subagents.
+  Authorization stays with the approval settings — autonomy governs decisions
+  inside those bounds, never the bounds themselves.
+- **Todo curation.** Keep the todo list current across sub-tasks; re-read it
+  periodically; add new sub-tasks immediately; remove items only when complete.
+- **Recover without looping.** After two failures of one approach, change
+  strategy materially or report the precise blocker.
+- **Resume across interruptions.** Preserve objective, constraints, completed
+  work, and the next unresolved step through compaction.
+
+It runs at `high` effort by default.
+
+## Freehand — the `persistent-freehand` level
+
+`persistent-freehand` selects `cli_freehand`, a minimal-framework prompt
+inspired by the Freehand harness (arXiv 2612.02442): the harness describes the
+loop in a few lines, states two non-overridable rules (blast radius,
+authorization), and otherwise decides nothing for the model — how to approach
+the task, use context, and organize work are the model's to manage. It runs at
+`medium` effort by default.
+
+## Shared mechanics of the two levels
+
+Both levels behave identically apart from their prompt and default effort:
+
+- **Effort retuning.** Left/right arrows on a level row cycle the effort
+  through the active model's own levels. The row shows `[effort]` and a
+  `(default)` marker that disappears off-default; the footer gains a
+  "change level" hint on those rows only.
+- **Resolution order.** The effort a level runs at is the picker's arrow
+  choice, then the stored override, then the level's default — clamped to the
+  levels the active model accepts, so an unsupported effort can never 400 a
+  later call.
+- **Stored state.** A pick writes `system_prompt_id`, `vibex_level`, the
+  effort override (`vibex_persistent_effort` / `vibex_freehand_effort`, empty
+  string meaning "the default"), and the active model's `thinking`. Switching
+  back to a standard effort removes those keys, revealing the user's own
+  config values rather than overwriting them.
+- **Status line.** The title shows the level with the effort it actually runs
+  at — `Model[persistent, high]` — and follows the effort if it changes later.
+- **Model picks.** A `/model` pick that also chooses a level applies both: the
+  model switches first, then the level's clamped effort lands on the new model.
+
+## Harness2 — the `/h2` commands
+
+The harness is a directory of prompt files under `~/.vibex/harness/`:
+`systemprompt.md`, `tool_guidance.md`, `guardrails.md` (frozen — readable,
+never editable by the loop), `skills/`, and `sub_agents/`. Whole-file
+replacement, a deny-by-default surface, per-file and total size caps, content
+digests, atomic swaps with rollback, and an append-only ledger at
+`~/.vibex/ppc/ledger.jsonl`.
+
+| Command | Effect |
+| --- | --- |
+| `/h2 init` | Build the harness from the current prompts into a read-only factory at `saves/_factory/` |
+| `/h2 status` | Live digest, size, whether it matches the factory |
+| `/h2 save <name>` | Snapshot the live harness as a named save |
+| `/h2 load <name\|digest>` | Load a save or backup by name or digest prefix; backs up the current harness first |
+| `/h2 reset [name\|digest]` | Restore a snapshot, or factory defaults with no argument |
+| `/h2 list` | List saves, backups, and runs |
+| `/h2 run <task>` | Run the optimization loop (below) |
+| `/h2 adopt <run-id>` | Swap a run's winner into the live harness, with a backup |
+| `/h2 report <run-id>` | Show a run's stages, ledger entries, and final digest |
+
+### The optimization loop (`/h2 run <task>`)
+
+1. **Propose.** A headless `vibex -p` call asks a proposer model for up to
+   three candidate harnesses — whole-file edit sets, `""` meaning delete.
+2. **Gate.** Each candidate is validated: frozen files untouched, paths inside
+   the surface, size caps. Failures are recorded and the candidate is excluded.
+3. **Probe.** Each surviving candidate runs as a real headless session with the
+   candidate mounted via `VIBE_HARNESS_DIR`; its sessions are written beside
+   the run's artifacts (`VIBE_SESSION_LOG_DIR`), not the shared store. Cost is
+   capped per probe.
+4. **Judge.** A headless judge scores the probe's rendered trajectory
+   (verdict, score, verbatim evidence).
+5. **Select.** The highest-scoring candidate that passed or partially passed
+   becomes the run's `final/`. Nothing is live yet.
+
+Runs write to `~/.vibex/ppc/runs/<run-id>/` with a `stages.json`, per-candidate
+artifacts, and ledger entries. The loop emits `ppc_proposal`, `ppc_probe`, and
+`ppc_decision` telemetry; a telemetry failure degrades to an uninstrumented
+run, never a failed one.
+
+**Adoption is always explicit.** `/h2 adopt <run-id>` swaps the winner into the
+live harness atomically, after backing up the current one to
+`harness.bak-adopt-<run-id>-<timestamp>`. Until you type it, the loop has
+changed nothing your sessions run.
+
+## How the three combine
+
+The levels and the harness both feed the system prompt, and the harness wins
+when it exists. The precedence in `load_system_prompt`:
+
+1. `VIBE_HARNESS_DIR` — set by the loop for probes; the candidate harness.
+2. The live harness at `~/.vibex/harness` — when running as vibex and the
+   harness is initialized (`systemprompt.md` present). Its files are composed:
+   system prompt, then non-empty tool guidance, then guardrails.
+3. The built-in prompt for the configured `system_prompt_id` — including the
+   two persistence levels' prompts.
+
+Consequences worth knowing:
+
+- **Levels without a harness.** Picking `persistent` or `persistent-freehand`
+  selects that level's built-in prompt, exactly as described above.
+- **Levels with an initialized harness.** The harness composition is returned
+  for every prompt id — including the levels'. The level still governs the
+  effort, the stored state, and the status-line label, but the prompt text
+  comes from the harness. To return to the built-in level prompts, remove
+  `~/.vibex/harness` (there is no `/h2` command that deletes it).
+- **`/h2 init` while a level is active** snapshots the currently active prompt
+  as the harness's `systemprompt.md` — so initializing while `persistent` is
+  selected seeds the harness with `cli_autonomous`, and the loop then optimizes
+  from there.
+- **Probes and judges** run headless with `VIBEX_MODE=1`: a probe's prompt is
+  its candidate harness; the proposer and judge calls see the live harness as
+  their system prompt when one is initialized, with their instructions
+  prepended as the user message.
+- **`/h2 adopt` changes what every later session runs**, at any level — the
+  adopted harness is the prompt until you load, reset, or remove it.
+
+A practical workflow: run `persistent` for long autonomous work, `/h2 init` to
+snapshot its prompt, `/h2 run "<task>"` to generate and probe variants, inspect
+with `/h2 report <run-id>`, and `/h2 adopt <run-id>` only when the evidence
+convinces you. `/h2 reset` returns to the factory at any time.
+
+## Configuration reference
+
+| Key / variable | Meaning |
+| --- | --- |
+| `vibex_level` | The active persistence level (`persistent`, `persistent-freehand`, or empty) |
+| `vibex_persistent_effort` | Effort override for `persistent`; empty means its default (`high`) |
+| `vibex_freehand_effort` | Effort override for `persistent-freehand`; empty means `medium` |
+| `config_vibex.toml` | Vibex-only config overlay above `config.toml`; persistence picks write here unless session-only |
+| `VIBEX_MODE=1` | Marks a vibex process: picker levels, harness override, vibex config layer |
+| `VIBE_HOME` | `~/.vibex` for vibex; holds config, harness, saves, ppc runs, logs |
+| `VIBE_HARNESS_DIR` | Mounts a candidate harness for one headless probe |
+| `VIBE_SESSION_LOG_DIR` | Redirects one process's session logs (used by probes) |
+
+Layout under `~/.vibex/`: `config.toml`, `config_vibex.toml`, `harness/`
+(live), `saves/` (named snapshots and `_factory/`), `harness.bak-*` (backups),
+`ppc/runs/<run-id>/` (run artifacts), `ppc/ledger.jsonl` (audit log).
