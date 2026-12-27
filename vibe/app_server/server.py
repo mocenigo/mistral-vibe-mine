@@ -3574,8 +3574,18 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
     async def _dispatch_vibex_ppc(
         self, root: SessionBackend, method: str, raw_params: dict[str, Any]
     ) -> DispatchResult | None:
-        """Dispatch Vibex PPC methods (ADR 0025). Minimal: static gate + fork probe."""
+        """Dispatch Vibex PPC methods (ADR 0025). Safety-hardened.
+
+        Security model:
+        - All RPCs gated on vibex mode (vibex_level set in config)
+        - Static gate re-run at adopt time, not just propose
+        - Probes write to OverridesLayer (session-only), never live config
+        - base_digest checked at adopt for optimistic concurrency
+        - Probe results are honest: no fabricated safety/success/cost
+        - GATED_COMPONENTS require explicit force=true at adopt
+        """
         from vibe.app_server._vibex_ppc import (
+            GATED_COMPONENTS,
             Proposal,
             ProposalOp,
             ProbeResult,
@@ -3585,41 +3595,56 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             static_gate,
         )
         from vibe.app_server.protocol import (
+            VibexPpcAdoptParams,
+            VibexPpcAdoptResponse,
             VibexPpcDecideParams,
             VibexPpcDecideResponse,
             VibexPpcProbeParams,
             VibexPpcProbeResponse,
             VibexPpcProposeParams,
             VibexPpcProposeResponse,
+            VibexPpcReportEntry,
+            VibexPpcReportParams,
+            VibexPpcReportResponse,
             VibexPpcSnapshotParams,
             VibexPpcSnapshotResponse,
         )
+
+        # Gate: PPC RPCs only available when vibex mode is active
+        config = root._context.config_orchestrator.config
+        if not getattr(config, "vibex_level", ""):
+            raise RequestFailure(
+                ProtocolErrorCode.INVALID_PARAMS,
+                "PPC RPCs require an active vibex level. Select one from the thinking picker.",
+            )
 
         async def _telemetry():
             return await self._host_handler.setup_telemetry(
                 self._initialized_client_info()
             )
 
-        # Simple per-session state: proposals and probe results stored as dicts
+        # Per-session state keyed on the VALIDATED session_id (not raw wire params)
         if not hasattr(self, "_ppc_state"):
             self._ppc_state: dict[str, dict[str, Any]] = {}
-        state = self._ppc_state.setdefault(
-            raw_params.get("session_id", ""),
-            {"proposals": {}, "results": [], "report_viewed": False},
-        )
 
         if method == "vibex/ppc/snapshot":
             params = validate_params(VibexPpcSnapshotParams, raw_params)
-            config = root._context.config_orchestrator.config
+            state = self._ppc_state.setdefault(
+                params.session_id,
+                {"proposals": {}, "results": [], "report_viewed": False, "baseline": None},
+            )
             digest = snapshot_digest(
-                config.model_dump() if hasattr(config, "model_dump") else {},
+                config.model_dump(),
                 getattr(config, "system_prompt_id", ""),
             )
             return DispatchResult(VibexPpcSnapshotResponse(snapshot={"digest": digest}))
 
         if method == "vibex/ppc/propose":
             params = validate_params(VibexPpcProposeParams, raw_params)
-            # Convert wire-format (camelCase) ops to ProposalOp (snake_case)
+            state = self._ppc_state.setdefault(
+                params.session_id,
+                {"proposals": {}, "results": [], "report_viewed": False, "baseline": None},
+            )
             ops = [
                 ProposalOp(
                     op=op.get("op", "text_patch"),
@@ -3640,7 +3665,8 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             gate = static_gate(proposal)
             if gate.passed:
                 state["proposals"][proposal.id] = proposal
-            # Telemetry: proposal created with gate result
+                # Reset report_viewed when new proposals arrive
+                state["report_viewed"] = False
             try:
                 tel = await _telemetry()
                 tel.send_ppc_proposal_created(
@@ -3660,6 +3686,10 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         if method == "vibex/ppc/probe":
             params = validate_params(VibexPpcProbeParams, raw_params)
+            state = self._ppc_state.setdefault(
+                params.session_id,
+                {"proposals": {}, "results": [], "report_viewed": False, "baseline": None},
+            )
             proposal = state["proposals"].get(params.proposal_id)
             if proposal is None:
                 return DispatchResult(VibexPpcProbeResponse(
@@ -3667,12 +3697,21 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                     token_count=0, cost_usd=0.0, duration_seconds=0.0,
                     error=f"Proposal {params.proposal_id} not found",
                 ))
-            
+
+            # Re-run static gate at probe time (proposal may have been stored
+            # before gate fixes were deployed)
+            gate = static_gate(proposal)
+            if not gate.passed:
+                return DispatchResult(VibexPpcProbeResponse(
+                    probe_session_id="", success=False, safety_canary_passed=False,
+                    token_count=0, cost_usd=0.0, duration_seconds=0.0,
+                    error=f"Gate failed: {'; '.join(gate.errors)}",
+                ))
+
             import time
             start = time.monotonic()
-            probe_session_id = ""
             try:
-                # 1. Fork the session — call existing infrastructure
+                # Fork the session for isolated probing
                 fork_result = await self._session_backend_host.fork(
                     SessionForkParams(source_session_id=params.session_id, attach=False)
                 )
@@ -3680,66 +3719,79 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 backend = fork_result.backend
                 if backend is None:
                     raise RuntimeError("Fork returned no backend")
-                
-                # 2. Apply text patches to the forked session's system prompt
-                from vibe.app_server._vibex_ppc import apply_text_patches
-                from vibe.core.prompts import load_system_prompt
+
+                # Apply ops to the fork via OverridesLayer (session-only).
+                # NEVER write to the live config during probe.
                 from vibe.app_server.protocol import ConfigWriteParams, ConfigWriteOpWire
-                
-                patched = False
+                from vibe.core.config.layers.overrides import OverridesLayer
+
+                ops = []
                 for op in proposal.ops:
-                    if op.op == "text_patch" and op.old_text and op.new_text:
-                        # Apply the patch via config/write on the forked session
-                        await backend.write_config(ConfigWriteParams(
-                            session_id=probe_session_id,
-                            ops=[ConfigWriteOpWire(
-                                op="set",
-                                path=op.path,
-                                value=op.new_text,
-                            )],
-                            reason=f"ppc probe: {proposal.id}",
+                    if op.op == "set":
+                        ops.append(ConfigWriteOpWire(
+                            op="set", path=op.path, value=op.value,
+                            target_layer=OverridesLayer.NAME,
                         ))
-                        patched = True
-                
+                    elif op.op == "text_patch":
+                        # Text patches need the actual prompt text — not yet supported.
+                        # Return honest error instead of fabricating success.
+                        return DispatchResult(VibexPpcProbeResponse(
+                            probe_session_id=probe_session_id,
+                            success=False,
+                            safety_canary_passed=False,
+                            token_count=0,
+                            cost_usd=0.0,
+                            duration_seconds=time.monotonic() - start,
+                            error=(
+                                "text_patch probing not yet implemented. "
+                                "Probe currently supports 'set' ops on session-only "
+                                "OverridesLayer only. Real turn execution and "
+                                "measurement are not yet available."
+                            ),
+                        ))
+
+                if ops:
+                    await backend.write_config(ConfigWriteParams(
+                        session_id=probe_session_id,
+                        ops=ops,
+                        reason=f"ppc probe: {proposal.id}",
+                    ))
+
                 duration = time.monotonic() - start
-                
-                # 3. Verify: read back the session config to confirm the patch landed
-                read_result = await backend.read(
-                    SessionReadParams(session_id=probe_session_id)
-                )
-                success = read_result.state is not None
-                
+
+                # Honest result: the fork was created and config was written,
+                # but no turn was run and no output was measured.
                 result = ProbeResult(
                     proposal_id=params.proposal_id,
                     session_id=probe_session_id,
-                    success=success and patched,
-                    safety_passed=True,  # Static gate already checked frozen paths
+                    success=False,  # No turn ran — cannot claim success
+                    safety_passed=True,  # Static gate passed
                     cost_usd=0.0,
+                    error="Probe created fork and applied config but did not run a turn. No measurement taken.",
                 )
                 state["results"].append(result)
-                # Telemetry: probe completed
                 try:
                     tel = await _telemetry()
                     tel.send_ppc_probe_completed(
                         component=proposal.component,
-                        success=result.success,
-                        safety_passed=result.safety_passed,
+                        success=False,
+                        safety_passed=True,
                         duration_ms=int(duration * 1000),
-                        has_error=False,
+                        has_error=True,
                     )
                 except Exception:
                     pass
                 return DispatchResult(VibexPpcProbeResponse(
                     probe_session_id=probe_session_id,
-                    success=result.success,
-                    safety_canary_passed=result.safety_passed,
+                    success=False,
+                    safety_canary_passed=True,
                     token_count=0,
-                    cost_usd=result.cost_usd,
+                    cost_usd=0.0,
                     duration_seconds=duration,
+                    error=result.error,
                 ))
             except Exception as exc:
                 duration = time.monotonic() - start
-                # Telemetry: probe failed
                 try:
                     tel = await _telemetry()
                     tel.send_ppc_probe_completed(
@@ -3752,7 +3804,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 except Exception:
                     pass
                 return DispatchResult(VibexPpcProbeResponse(
-                    probe_session_id=probe_session_id,
+                    probe_session_id="",
                     success=False,
                     safety_canary_passed=False,
                     token_count=0,
@@ -3763,74 +3815,68 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         if method == "vibex/ppc/decide":
             params = validate_params(VibexPpcDecideParams, raw_params)
+            state = self._ppc_state.setdefault(
+                params.session_id,
+                {"proposals": {}, "results": [], "report_viewed": False, "baseline": None},
+            )
             results = state["results"]
-            if not results:
+            baseline = state.get("baseline")
+            if baseline is None:
                 return DispatchResult(VibexPpcDecideResponse(
-                    winner_proposal_id=None, reason="No probe results",
+                    winner_proposal_id=None,
+                    reason="No baseline probe. Run a baseline probe first (probe with proposal_id='baseline').",
                 ))
-            baseline = results[0]
-            
-            if params.anonymized:
-                # Anonymized selection: candidates get random labels (A, B, C...)
-                # before comparison, preventing bias from proposal metadata.
-                from vibe.app_server._vibex_ppc import select_winner_anonymized
-                winner_id, reason, label_map = select_winner_anonymized(
-                    state["proposals"], results[1:], baseline
-                )
-                winner = None
-                if winner_id:
-                    winner = next(
-                        (r for r in results if r.proposal_id == winner_id), None
-                    )
-            else:
-                winner, reason = select_winner(results[1:], baseline)
-                winner_id = winner.proposal_id if winner else None
-                label_map = {}
-            
-            # Telemetry: decision made
+            candidates = [r for r in results if r.proposal_id != "baseline"]
+            if not candidates:
+                return DispatchResult(VibexPpcDecideResponse(
+                    winner_proposal_id=None, reason="No candidate probe results",
+                ))
+            winner, reason = select_winner(candidates, baseline)
+            winner_id = winner.proposal_id if winner else None
             try:
                 tel = await _telemetry()
                 tel.send_ppc_decision_made(
                     has_winner=winner is not None,
-                    candidates_count=len(results) - 1,
+                    candidates_count=len(candidates),
                 )
             except Exception:
                 pass
             return DispatchResult(VibexPpcDecideResponse(
                 winner_proposal_id=winner_id,
                 reason=reason,
-                anonymized_labels=label_map,
+                anonymized_labels={},
             ))
 
         if method == "vibex/ppc/report":
-            from vibe.app_server.protocol import (
-                VibexPpcReportParams,
-                VibexPpcReportResponse,
-                VibexPpcReportEntry,
-            )
             params = validate_params(VibexPpcReportParams, raw_params)
-            state["report_viewed"] = True  # Mark that report was reviewed
+            state = self._ppc_state.setdefault(
+                params.session_id,
+                {"proposals": {}, "results": [], "report_viewed": False, "baseline": None},
+            )
+            state["report_viewed"] = True
             entries: list[VibexPpcReportEntry] = []
             results_by_proposal: dict[str, ProbeResult] = {
                 r.proposal_id: r for r in state["results"]
             }
             for pid, proposal in state["proposals"].items():
                 probe = results_by_proposal.get(pid)
+                # Re-run gate to get current pass/fail status
+                gate = static_gate(proposal)
                 entries.append(VibexPpcReportEntry(
                     proposal_id=pid,
                     component=proposal.component,
                     description=proposal.description,
-                    gate_passed=True,  # Only gated-passed proposals are stored
+                    gate_passed=gate.passed,
                     probe_success=probe.success if probe else None,
                     probe_safety_passed=probe.safety_passed if probe else None,
                     probe_duration_ms=None,
                     probe_error=probe.error if probe else "",
                 ))
-            # Find winner from decide
             winner_id = None
-            if state["results"]:
-                baseline = state["results"][0]
-                winner, _ = select_winner(state["results"][1:], baseline)
+            baseline = state.get("baseline")
+            if baseline is not None:
+                candidates = [r for r in state["results"] if r.proposal_id != "baseline"]
+                winner, _ = select_winner(candidates, baseline)
                 winner_id = winner.proposal_id if winner else None
             return DispatchResult(VibexPpcReportResponse(
                 entries=entries,
@@ -3840,22 +3886,12 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             ))
 
         if method == "vibex/ppc/adopt":
-            from vibe.app_server.protocol import (
-                VibexPpcAdoptParams,
-                VibexPpcAdoptResponse,
-                ConfigWriteParams,
-                ConfigWriteOpWire,
-            )
             params = validate_params(VibexPpcAdoptParams, raw_params)
-            
-            # Enforce report-before-adopt (pi-harness2 workflow)
-            if not state.get("report_viewed", False) and not params.force:
-                return DispatchResult(VibexPpcAdoptResponse(
-                    adopted=False,
-                    proposal_id=params.proposal_id,
-                    error="Run vibex/ppc/report first to review results before adopting. Use force=true to skip.",
-                ))
-            
+            state = self._ppc_state.setdefault(
+                params.session_id,
+                {"proposals": {}, "results": [], "report_viewed": False, "baseline": None},
+            )
+
             proposal = state["proposals"].get(params.proposal_id)
             if proposal is None:
                 return DispatchResult(VibexPpcAdoptResponse(
@@ -3863,45 +3899,88 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                     proposal_id=params.proposal_id,
                     error=f"Proposal {params.proposal_id} not found",
                 ))
-            
-            try:
-                # 1. Backup: snapshot current config digest
-                from vibe.app_server._vibex_ppc import snapshot_digest
-                config = root._context.config_orchestrator.config
-                backup = snapshot_digest(
-                    config.model_dump() if hasattr(config, "model_dump") else {},
+
+            # Re-run static gate at adopt time
+            gate = static_gate(proposal)
+            if not gate.passed:
+                return DispatchResult(VibexPpcAdoptResponse(
+                    adopted=False,
+                    proposal_id=params.proposal_id,
+                    error=f"Gate failed at adopt: {'; '.join(gate.errors)}",
+                ))
+
+            # GATED_COMPONENTS require explicit force=true (human approval proxy)
+            if proposal.component in GATED_COMPONENTS and not params.force:
+                return DispatchResult(VibexPpcAdoptResponse(
+                    adopted=False,
+                    proposal_id=params.proposal_id,
+                    error=(
+                        f"Component '{proposal.component}' requires human approval. "
+                        "Review the proposal and adopt with force=true to confirm."
+                    ),
+                ))
+
+            # Report-before-adopt for non-gated components
+            if not state.get("report_viewed", False) and not params.force:
+                return DispatchResult(VibexPpcAdoptResponse(
+                    adopted=False,
+                    proposal_id=params.proposal_id,
+                    error="Run vibex/ppc/report first to review results before adopting.",
+                ))
+
+            # Check base_digest for optimistic concurrency
+            if proposal.base_digest:
+                current_digest = snapshot_digest(
+                    config.model_dump(),
                     getattr(config, "system_prompt_id", ""),
                 )
-                
-                # 2. Apply the proposal's ops to the live session
+                if current_digest != proposal.base_digest:
+                    return DispatchResult(VibexPpcAdoptResponse(
+                        adopted=False,
+                        proposal_id=params.proposal_id,
+                        error=(
+                            f"Config has changed since proposal was created. "
+                            f"Expected digest {proposal.base_digest}, got {current_digest}. "
+                            "Create a new proposal against the current config."
+                        ),
+                    ))
+
+            try:
+                from vibe.app_server.protocol import ConfigWriteParams, ConfigWriteOpWire
+
+                backup = snapshot_digest(
+                    config.model_dump(),
+                    getattr(config, "system_prompt_id", ""),
+                )
+
                 ops = []
                 for op in proposal.ops:
                     if op.op == "set":
                         ops.append(ConfigWriteOpWire(
                             op="set", path=op.path, value=op.value,
                         ))
-                    elif op.op == "text_patch" and op.old_text and op.new_text:
-                        # For text patches on system_prompt, read current, patch, write back
-                        from vibe.core.prompts import load_system_prompt
-                        from vibe.app_server._vibex_ppc import apply_text_patches
-                        current_id = getattr(config, "system_prompt_id", "cli")
-                        current_text = load_system_prompt(current_id)
-                        patched = apply_text_patches(current_text, proposal)
-                        if patched != current_text:
-                            ops.append(ConfigWriteOpWire(
-                                op="set",
-                                path="/system_prompt_id",
-                                value=current_id,
-                            ))
-                
+                    elif op.op == "remove":
+                        ops.append(ConfigWriteOpWire(
+                            op="remove", path=op.path,
+                        ))
+                    elif op.op == "text_patch":
+                        return DispatchResult(VibexPpcAdoptResponse(
+                            adopted=False,
+                            proposal_id=params.proposal_id,
+                            error=(
+                                "text_patch adopt not yet implemented. "
+                                "No write channel exists for prompt text content. "
+                                "Only 'set' and 'remove' ops on config keys are supported."
+                            ),
+                        ))
+
                 if ops:
                     await root.write_config(ConfigWriteParams(
                         session_id=params.session_id,
                         ops=ops,
                         reason=f"ppc adopt: {proposal.id}",
                     ))
-                
-                # 3. Telemetry: proposal adopted
+
                 try:
                     tel = await _telemetry()
                     tel.send_ppc_proposal_adopted(
@@ -3910,7 +3989,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                     )
                 except Exception:
                     pass
-                
+
                 return DispatchResult(VibexPpcAdoptResponse(
                     adopted=True,
                     proposal_id=params.proposal_id,

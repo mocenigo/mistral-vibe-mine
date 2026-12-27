@@ -1,8 +1,12 @@
-"""Vibex PPC loop — minimal implementation per ADR 0025.
+"""Vibex PPC loop — safety-hardened implementation per ADR 0025.
 
-Ponytail principles: call existing Vibe infrastructure (session/fork, config
-system, skill registry) instead of rebuilding. The only genuinely new logic
-is the static gate (safety) and proposal types (wire format).
+Security model:
+- static_gate is the ONLY safety barrier. It uses exact path matching against
+  real VibeConfigSchema keys, binds ops to their declared component via
+  per-component path allowlists, and rejects root/empty JSON pointers.
+- FROZEN_PATHS lists real config keys that no proposal may ever touch.
+- Component allowlists define which paths each component may edit.
+- GATED_COMPONENTS require explicit human approval at adopt time.
 """
 
 from __future__ import annotations
@@ -14,20 +18,76 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from vibe.config_values import is_vibex_level
-
-# ─── Frozen meta-layer: structurally rejected by the static gate ─────────
-
+# ─── Frozen paths: real VibeConfigSchema keys, never editable ─────────────
+# Verified against vibe/core/config/vibe_schema.py field names.
 FROZEN_PATHS: frozenset[str] = frozenset({
-    "/permissions", "/sandbox", "/hooks", "/connectors",
-    "/mcp_servers", "/telemetry", "/vibex_ppc",
-    "/approval_policy", "/auto_approve",
+    "/bypass_tool_permissions",
+    "/default_approval_policy",
+    "/approval_timeout_seconds",
+    "/vibe_bot_max_approval_policy",
+    "/enable_auto_approve",
+    "/experimental_enable_sandbox",
+    "/sandbox",
+    "/enable_telemetry",
+    "/client_key",
+    "/client_key_passphrase",
+    "/enable_mcp",
+    "/enable_connectors",
+    "/mcp_servers",
+    "/connectors",
+    "/providers",
+    "/models",
+    "/active_model",
+    "/allowed_models",
+    "/tools",
+    "/enabled_tools",
+    "/disabled_tools",
+    "/enabled_skills",
+    "/enabled_plugins",
+    "/default_agent",
+    "/pr_auto_merge_new_prs",
+    "/pr_auto_fix_new_prs",
+    "/experimental_enable_pr_auto_fix",
+    "/system_prompt_id",
+    "/system_prompt_behavior",
+    "/model_system_prompts",
+    "/vibex_level",
 })
 
-# Components the loop may auto-optimize (text content only)
-AUTO_COMPONENTS: frozenset[str] = frozenset({"system_prompt", "tool_guidance", "skills"})
-# Components requiring human approval per change
-GATED_COMPONENTS: frozenset[str] = frozenset({"tools", "subagents", "memory_policy"})
+# ─── Component → allowed path prefixes ────────────────────────────────────
+# Deny by default: a proposal can only touch paths within its component's
+# allowlist. This binds ops to the declared component.
+COMPONENT_PATH_ALLOWLIST: dict[str, frozenset[str]] = {
+    "system_prompt": frozenset({
+        "/system_prompt_text",       # rendered prompt text (not the id)
+        "/prompt_fragments",
+    }),
+    "tool_guidance": frozenset({
+        "/tool_guidance_text",
+        "/tool_descriptions",
+    }),
+    "skills": frozenset({
+        "/skill_instructions",
+        "/skill_guidance",
+    }),
+    "tools": frozenset({
+        "/tool_config",
+    }),
+    "subagents": frozenset({
+        "/subagent_config",
+    }),
+    "memory_policy": frozenset({
+        "/memory_policy_text",
+    }),
+}
+
+AUTO_COMPONENTS: frozenset[str] = frozenset({
+    "system_prompt", "tool_guidance", "skills",
+})
+GATED_COMPONENTS: frozenset[str] = frozenset({
+    "tools", "subagents", "memory_policy",
+})
+EDITABLE_COMPONENTS: frozenset[str] = AUTO_COMPONENTS | GATED_COMPONENTS
 
 
 # ─── Proposal: the wire format ───────────────────────────────────────────
@@ -52,7 +112,7 @@ class Proposal(BaseModel):
     base_digest: str = ""
 
 
-# ─── Static gate: the only genuinely new safety logic ────────────────────
+# ─── Static gate: the ONLY safety barrier ────────────────────────────────
 
 @dataclass
 class GateResult:
@@ -61,41 +121,81 @@ class GateResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _is_path_within(path: str, prefix: str) -> bool:
+    """Exact match or path-segment boundary match. No bare prefix matching."""
+    return path == prefix or path.startswith(prefix + "/")
+
+
 def static_gate(proposal: Proposal) -> GateResult:
-    """Validate without spending tokens. Safety-critical, do not skip."""
+    """Validate without spending tokens. Safety-critical, do not skip.
+
+    Checks:
+    1. Component is editable (in EDITABLE_COMPONENTS)
+    2. Every op path is within the component's allowlist
+    3. No op touches a frozen path (exact or segment-boundary match)
+    4. No root or empty JSON pointers
+    5. text_patch ops have both old_text and new_text
+    6. set ops have a value
+    """
     errors: list[str] = []
     warnings: list[str] = []
 
-    if proposal.component not in AUTO_COMPONENTS | GATED_COMPONENTS:
+    if proposal.component not in EDITABLE_COMPONENTS:
         errors.append(f"Component '{proposal.component}' is not editable")
         return GateResult(passed=False, errors=errors)
 
     if proposal.component in GATED_COMPONENTS:
-        warnings.append(f"'{proposal.component}' requires human approval per change")
+        warnings.append(
+            f"'{proposal.component}' requires human approval at adopt time"
+        )
+
+    allowlist = COMPONENT_PATH_ALLOWLIST.get(proposal.component, frozenset())
+    if not allowlist:
+        errors.append(f"No path allowlist for component '{proposal.component}'")
+        return GateResult(passed=False, errors=errors)
+
+    if not proposal.ops:
+        errors.append("Proposal has no ops")
+        return GateResult(passed=False, errors=errors)
 
     for op in proposal.ops:
+        # Reject root/empty pointers — they replace the entire document
+        if not op.path or not op.path.startswith("/"):
+            errors.append(f"Invalid path '{op.path}': must start with '/'")
+            continue
+
+        # Check frozen paths (exact or segment-boundary)
         for frozen in FROZEN_PATHS:
-            if op.path.startswith(frozen):
+            if _is_path_within(op.path, frozen):
                 errors.append(f"Path '{op.path}' touches frozen '{frozen}'")
-        if op.op == "text_patch" and (not op.old_text or not op.new_text):
-            errors.append("text_patch requires old_text and new_text")
-        if op.op == "set" and op.value is None:
-            errors.append("set requires a value")
-        if op.path == "/vibex_level" and op.value and is_vibex_level(str(op.value)):
-            errors.append("Cannot set vibex_level directly; use the thinking picker")
+
+        # Check component allowlist — ops must be within the component's scope
+        if not any(_is_path_within(op.path, allowed) for allowed in allowlist):
+            errors.append(
+                f"Path '{op.path}' not in allowlist for "
+                f"component '{proposal.component}'"
+            )
+
+        # Validate op-specific requirements
+        if op.op == "text_patch":
+            if op.old_text is None or op.new_text is None:
+                errors.append("text_patch requires old_text and new_text")
+        elif op.op == "set":
+            if op.value is None:
+                errors.append("set requires a value")
 
     return GateResult(passed=len(errors) == 0, errors=errors, warnings=warnings)
 
 
-# ─── Snapshot: just hash the existing config, don't rebuild it ───────────
+# ─── Snapshot: hash the resolved config + prompt ─────────────────────────
 
 def snapshot_digest(config_dict: dict[str, Any], prompt_text: str) -> str:
-    """Hash the resolved config + prompt. Call with existing config, don't rebuild."""
-    combined = json.dumps(config_dict, sort_keys=True, default=str) + prompt_text
+    """Hash the resolved config + prompt for optimistic concurrency."""
+    combined = json.dumps(config_dict, sort_keys=True, default=str) + "\x00" + prompt_text
     return hashlib.sha256(combined.encode()).hexdigest()[:16]
 
 
-# ─── Probe result: simple dict, not a class hierarchy ────────────────────
+# ─── Probe result ────────────────────────────────────────────────────────
 
 @dataclass
 class ProbeResult:
@@ -124,93 +224,25 @@ def select_winner(
     return best, f"Winner {best.proposal_id}: success={best.success}, cost=${best.cost_usd:.4f}"
 
 
-# ─── Anonymized selection (inspired by pi-harness2) ─────────────────────
+# ─── Apply text patches: report which ops applied ────────────────────────
 
-def anonymize_candidates(
-    proposals: dict[str, Proposal], results: list[ProbeResult]
-) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    """Map real proposal IDs to anonymous labels (A, B, C...).
+def apply_text_patches(
+    content: str, proposal: Proposal
+) -> tuple[str, list[str]]:
+    """Apply text_patch ops. Returns (patched_content, list_of_errors).
 
-    Returns (label_to_id mapping, anonymized candidate data).
-    The selector sees only anonymous labels and probe evidence — never
-    proposal IDs, component names, or descriptions that could bias choice.
+    Unlike the previous version, this reports which ops failed to match
+    so callers can treat a non-match as a probe failure.
     """
-    import string
-    labels = string.ascii_uppercase
-    label_to_id: dict[str, str] = {}
-    candidates: list[dict[str, Any]] = []
-    
-    # Only include proposals that have probe results
-    result_ids = {r.proposal_id for r in results}
-    idx = 0
-    for pid, proposal in proposals.items():
-        if pid not in result_ids:
+    errors: list[str] = []
+    for i, op in enumerate(proposal.ops):
+        if op.op != "text_patch":
             continue
-        label = labels[idx % len(labels)]
-        idx += 1
-        label_to_id[label] = pid
-        probe = next(r for r in results if r.proposal_id == pid)
-        candidates.append({
-            "label": label,
-            "success": probe.success,
-            "safety_passed": probe.safety_passed,
-            "cost_usd": probe.cost_usd,
-            "error": probe.error,
-        })
-    
-    return label_to_id, candidates
-
-
-def deanonymize_winner(label: str, label_to_id: dict[str, str]) -> str | None:
-    """Map an anonymous label back to the real proposal ID."""
-    return label_to_id.get(label)
-
-
-def select_winner_anonymized(
-    proposals: dict[str, Proposal],
-    results: list[ProbeResult],
-    baseline: ProbeResult,
-) -> tuple[str | None, str, dict[str, str]]:
-    """Select a winner using anonymized candidates.
-
-    Returns (winner_proposal_id, reason, label_to_id_mapping).
-    The selection logic is identical to select_winner but operates on
-    anonymized data — the caller never sees which proposal is which
-    until after the decision is made.
-    """
-    label_to_id, candidates = anonymize_candidates(proposals, results)
-    
-    if not candidates:
-        return None, "No candidates to select from", label_to_id
-    
-    # Build anonymous ProbeResult objects for comparison
-    anon_results: list[ProbeResult] = []
-    for c in candidates:
-        anon_results.append(ProbeResult(
-            proposal_id=c["label"],  # Use label as ID
-            session_id="anon",
-            success=c["success"],
-            safety_passed=c["safety_passed"],
-            cost_usd=c["cost_usd"],
-            error=c["error"],
-        ))
-    
-    # Select using the same lexicographic logic
-    winner, reason = select_winner(anon_results, baseline)
-    
-    if winner is None:
-        return None, reason, label_to_id
-    
-    # Map the anonymous label back to the real proposal ID
-    real_id = deanonymize_winner(winner.proposal_id, label_to_id)
-    return real_id, f"Winner {winner.proposal_id} (anonymized): {reason}", label_to_id
-
-
-# ─── Apply a proposal: simple text replacement ───────────────────────────
-
-def apply_text_patches(content: str, proposal: Proposal) -> str:
-    """Apply text_patch ops. Config ops (set/remove) go through config/write."""
-    for op in proposal.ops:
-        if op.op == "text_patch" and op.old_text and op.new_text and op.old_text in content:
-            content = content.replace(op.old_text, op.new_text, 1)
-    return content
+        if op.old_text is None or op.new_text is None:
+            errors.append(f"op[{i}]: text_patch missing old_text or new_text")
+            continue
+        if op.old_text not in content:
+            errors.append(f"op[{i}]: old_text not found in content")
+            continue
+        content = content.replace(op.old_text, op.new_text, 1)
+    return content, errors
