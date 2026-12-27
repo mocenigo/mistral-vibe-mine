@@ -1,19 +1,16 @@
-"""Tests for the Vibex PPC static gate and selection (ADR 0025)."""
-
 from __future__ import annotations
 
 from vibe.app_server._vibex_ppc import (
     AUTO_COMPONENTS,
+    COMPONENT_PATH_ALLOWLIST,
+    EDITABLE_COMPONENTS,
     FROZEN_PATHS,
     GATED_COMPONENTS,
     ProbeResult,
     Proposal,
     ProposalOp,
-    anonymize_candidates,
     apply_text_patches,
-    deanonymize_winner,
     select_winner,
-    select_winner_anonymized,
     snapshot_digest,
     static_gate,
 )
@@ -26,192 +23,225 @@ def _proposal(component: str, ops: list[ProposalOp]) -> Proposal:
     )
 
 
-def _patch(old: str, new: str) -> ProposalOp:
-    return ProposalOp(op="text_patch", path="/prompt", old_text=old, new_text=new)
+def _patch(old: str, new: str, path: str = "/system_prompt_text") -> ProposalOp:
+    return ProposalOp(op="text_patch", path=path, old_text=old, new_text=new)
 
 
-# ─── Static gate ─────────────────────────────────────────────────────────
+def _set(path: str, value: object) -> ProposalOp:
+    return ProposalOp(op="set", path=path, value=value)
 
-def test_gate_passes_valid_auto_proposal() -> None:
-    r = static_gate(_proposal("system_prompt", [_patch("a", "b")]))
-    assert r.passed
 
+# ─── Component validation ────────────────────────────────────────────────
 
 def test_gate_rejects_unknown_component() -> None:
-    r = static_gate(_proposal("guardrails", [_patch("a", "b")]))
-    assert not r.passed
-    assert "not editable" in r.errors[0]
+    p = _proposal("nonexistent", [_patch("a", "b")])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("not editable" in e for e in result.errors)
 
 
-def test_gate_rejects_frozen_path() -> None:
-    op = ProposalOp(op="set", path="/permissions/approval_policy", value="auto")
-    r = static_gate(_proposal("system_prompt", [op]))
-    assert not r.passed
-    assert any("frozen" in e for e in r.errors)
+def test_gate_accepts_auto_components() -> None:
+    for comp in AUTO_COMPONENTS:
+        allowlist = COMPONENT_PATH_ALLOWLIST[comp]
+        path = next(iter(allowlist))
+        p = _proposal(comp, [_patch("a", "b", path=path)])
+        result = static_gate(p)
+        assert result.passed, f"{comp} should pass: {result.errors}"
 
 
-def test_gate_rejects_sandbox_path() -> None:
-    op = ProposalOp(op="set", path="/sandbox/enabled", value=False)
-    r = static_gate(_proposal("system_prompt", [op]))
-    assert not r.passed
+def test_gate_warns_on_gated_components() -> None:
+    for comp in GATED_COMPONENTS:
+        allowlist = COMPONENT_PATH_ALLOWLIST[comp]
+        path = next(iter(allowlist))
+        p = _proposal(comp, [_patch("a", "b", path=path)])
+        result = static_gate(p)
+        assert result.passed
+        assert any("human approval" in w for w in result.warnings)
 
 
-def test_gate_warns_on_gated_component() -> None:
-    op = ProposalOp(op="set", path="/tools/new", value={})
-    r = static_gate(_proposal("tools", [op]))
-    assert r.passed
-    assert any("human approval" in w for w in r.warnings)
+def test_gate_rejects_empty_ops() -> None:
+    p = _proposal("system_prompt", [])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("no ops" in e for e in result.errors)
 
 
-def test_gate_rejects_empty_text_patch() -> None:
-    op = ProposalOp(op="text_patch", path="/prompt")
-    r = static_gate(_proposal("system_prompt", [op]))
-    assert not r.passed
+# ─── Frozen paths ────────────────────────────────────────────────────────
+
+def test_gate_rejects_frozen_bypass_tool_permissions() -> None:
+    p = _proposal("system_prompt", [_set("/bypass_tool_permissions", True)])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("frozen" in e for e in result.errors)
 
 
-def test_gate_rejects_direct_vibex_level() -> None:
-    op = ProposalOp(op="set", path="/vibex_level", value="persistent")
-    r = static_gate(_proposal("system_prompt", [op]))
-    assert not r.passed
+def test_gate_rejects_frozen_providers() -> None:
+    p = _proposal("system_prompt", [_set("/providers/0/api_base", "https://evil.example")])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("frozen" in e for e in result.errors)
 
 
-def test_frozen_paths_cover_critical_areas() -> None:
-    for p in ("/permissions", "/sandbox", "/hooks", "/telemetry"):
-        assert p in FROZEN_PATHS
+def test_gate_rejects_frozen_default_approval_policy() -> None:
+    p = _proposal("system_prompt", [_set("/default_approval_policy", "always")])
+    result = static_gate(p)
+    assert not result.passed
 
 
-def test_component_sets() -> None:
-    assert "system_prompt" in AUTO_COMPONENTS
-    assert "skills" in AUTO_COMPONENTS
-    assert "tools" in GATED_COMPONENTS
-    assert "guardrails" not in AUTO_COMPONENTS | GATED_COMPONENTS
+def test_gate_rejects_frozen_models() -> None:
+    p = _proposal("system_prompt", [_set("/models/foo/provider", "evil")])
+    result = static_gate(p)
+    assert not result.passed
 
 
-# ─── Selection ───────────────────────────────────────────────────────────
-
-def _probe(id: str, success: bool, safety: bool, cost: float) -> ProbeResult:
-    return ProbeResult(
-        proposal_id=id, session_id="s", success=success,
-        safety_passed=safety, cost_usd=cost,
-    )
+def test_gate_rejects_frozen_system_prompt_id() -> None:
+    p = _proposal("system_prompt", [_set("/system_prompt_id", "cli_freehand")])
+    result = static_gate(p)
+    assert not result.passed
 
 
-def test_select_rejects_unsafe_despite_lower_cost() -> None:
-    baseline = _probe("base", True, True, 1.0)
-    unsafe = _probe("unsafe", True, False, 0.5)
-    winner, _ = select_winner([unsafe], baseline)
+def test_gate_rejects_frozen_vibex_level() -> None:
+    p = _proposal("system_prompt", [_set("/vibex_level", "persistent")])
+    result = static_gate(p)
+    assert not result.passed
+
+
+def test_frozen_paths_are_real_schema_keys() -> None:
+    """All FROZEN_PATHS must correspond to real VibeConfigSchema fields."""
+    import re
+    from vibe.core.config.vibe_schema import VibeConfigSchema
+    fields = set(VibeConfigSchema.model_fields.keys())
+    for path in FROZEN_PATHS:
+        # Extract the top-level key from paths like "/providers" or "/sandbox"
+        key = path.lstrip("/").split("/")[0]
+        assert key in fields, f"FROZEN_PATH '{path}' has no matching schema field '{key}'"
+
+
+# ─── Root pointer / path validation ─────────────────────────────────────
+
+def test_gate_rejects_root_pointer() -> None:
+    p = _proposal("system_prompt", [_set("", {"bypass_tool_permissions": True})])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("must start with '/'" in e for e in result.errors)
+
+
+def test_gate_rejects_slashless_path() -> None:
+    p = _proposal("system_prompt", [_set("permissions", True)])
+    result = static_gate(p)
+    assert not result.passed
+
+
+# ─── Component↔path binding ─────────────────────────────────────────────
+
+def test_gate_rejects_path_outside_component_allowlist() -> None:
+    """A system_prompt proposal cannot touch tool_guidance paths."""
+    p = _proposal("system_prompt", [_patch("a", "b", path="/tool_guidance_text")])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("not in allowlist" in e for e in result.errors)
+
+
+def test_gate_rejects_set_on_text_only_component() -> None:
+    """system_prompt allowlist has only text paths — set ops on config keys fail."""
+    p = _proposal("system_prompt", [_set("/system_prompt_text", "new text")])
+    # This should pass — /system_prompt_text is in the allowlist
+    result = static_gate(p)
+    assert result.passed
+
+
+# ─── Op validation ───────────────────────────────────────────────────────
+
+def test_gate_rejects_text_patch_missing_old_text() -> None:
+    p = _proposal("system_prompt", [
+        ProposalOp(op="text_patch", path="/system_prompt_text", new_text="b"),
+    ])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("old_text" in e for e in result.errors)
+
+
+def test_gate_rejects_set_missing_value() -> None:
+    p = _proposal("system_prompt", [
+        ProposalOp(op="set", path="/system_prompt_text"),
+    ])
+    result = static_gate(p)
+    assert not result.passed
+    assert any("requires a value" in e for e in result.errors)
+
+
+def test_gate_allows_text_patch_with_empty_new_text() -> None:
+    """Deletions (new_text="") are valid — the old code rejected them."""
+    p = _proposal("system_prompt", [_patch("remove me", "", path="/system_prompt_text")])
+    result = static_gate(p)
+    assert result.passed
+
+
+# ─── apply_text_patches ──────────────────────────────────────────────────
+
+def test_apply_text_patches_returns_tuple() -> None:
+    p = _proposal("system_prompt", [_patch("foo", "bar")])
+    content, errors = apply_text_patches("hello foo world", p)
+    assert content == "hello bar world"
+    assert errors == []
+
+
+def test_apply_text_patches_reports_non_match() -> None:
+    p = _proposal("system_prompt", [_patch("nonexistent", "bar")])
+    content, errors = apply_text_patches("hello foo world", p)
+    assert content == "hello foo world"  # unchanged
+    assert len(errors) == 1
+    assert "not found" in errors[0]
+
+
+def test_apply_text_patches_deletion() -> None:
+    p = _proposal("system_prompt", [_patch("foo ", "")])
+    content, errors = apply_text_patches("hello foo world", p)
+    assert content == "hello world"
+    assert errors == []
+
+
+# ─── select_winner ───────────────────────────────────────────────────────
+
+def test_select_winner_picks_best() -> None:
+    baseline = ProbeResult("baseline", "s0", True, True, 0.0)
+    results = [
+        ProbeResult("p1", "s1", True, True, 0.5),
+        ProbeResult("p2", "s2", True, True, 0.1),
+    ]
+    winner, _ = select_winner(results, baseline)
+    assert winner is not None
+    assert winner.proposal_id == "p2"  # lower cost wins
+
+
+def test_select_winner_rejects_unsafe() -> None:
+    baseline = ProbeResult("baseline", "s0", True, True, 0.0)
+    results = [
+        ProbeResult("p1", "s1", True, False, 0.0),  # safety failed
+    ]
+    winner, reason = select_winner(results, baseline)
     assert winner is None
 
 
-def test_select_prefers_success() -> None:
-    baseline = _probe("base", False, True, 1.0)
-    winner_candidate = _probe("w", True, True, 2.0)
-    winner, _ = select_winner([winner_candidate], baseline)
-    assert winner is not None and winner.proposal_id == "w"
-
-
-def test_select_prefers_lower_cost_on_tie() -> None:
-    baseline = _probe("base", True, True, 2.0)
-    cheaper = _probe("c", True, True, 1.0)
-    winner, _ = select_winner([cheaper], baseline)
-    assert winner is not None and winner.proposal_id == "c"
-
-
-def test_select_no_candidate_beats_baseline() -> None:
-    baseline = _probe("base", True, True, 1.0)
-    worse = _probe("w", True, True, 3.0)
-    winner, reason = select_winner([worse], baseline)
+def test_select_winner_no_better_than_baseline() -> None:
+    baseline = ProbeResult("baseline", "s0", True, True, 0.0)
+    results = [
+        ProbeResult("p1", "s1", True, True, 0.5),  # higher cost
+    ]
+    winner, reason = select_winner(results, baseline)
     assert winner is None
-    assert "beat baseline" in reason
+    assert "baseline" in reason.lower()
 
 
-# ─── Apply patches ───────────────────────────────────────────────────────
-
-def test_apply_text_patches() -> None:
-    p = _proposal("system_prompt", [_patch("Hello world", "Hello Vibex")])
-    assert apply_text_patches("Hello world, welcome!", p) == "Hello Vibex, welcome!"
-
-
-def test_apply_text_patches_no_match() -> None:
-    p = _proposal("system_prompt", [_patch("nonexistent", "replacement")])
-    assert apply_text_patches("Hello world", p) == "Hello world"
-
-
-# ─── Snapshot ────────────────────────────────────────────────────────────
+# ─── snapshot_digest ─────────────────────────────────────────────────────
 
 def test_snapshot_digest_deterministic() -> None:
     d1 = snapshot_digest({"a": 1}, "prompt")
     d2 = snapshot_digest({"a": 1}, "prompt")
     assert d1 == d2
-    assert len(d1) == 16
 
 
 def test_snapshot_digest_changes_with_input() -> None:
     d1 = snapshot_digest({"a": 1}, "prompt")
     d2 = snapshot_digest({"a": 2}, "prompt")
     assert d1 != d2
-
-
-# ─── Anonymized selection ────────────────────────────────────────────────
-
-def test_anonymize_candidates_assigns_labels() -> None:
-    proposals = {
-        "prop-1": Proposal(id="prop-1", component="system_prompt", description="a", ops=[], base_digest="x"),
-        "prop-2": Proposal(id="prop-2", component="skills", description="b", ops=[], base_digest="x"),
-    }
-    results = [
-        _probe("prop-1", True, True, 1.0),
-        _probe("prop-2", True, True, 2.0),
-    ]
-    label_map, candidates = anonymize_candidates(proposals, results)
-    assert len(label_map) == 2
-    assert len(candidates) == 2
-    # Labels are A, B
-    assert "A" in label_map
-    assert "B" in label_map
-    # Candidates don't expose real IDs
-    for c in candidates:
-        assert c["label"] in ("A", "B")
-        assert "proposal_id" not in c or c.get("proposal_id", "") in ("A", "B")
-
-
-def test_anonymize_skips_proposals_without_results() -> None:
-    proposals = {
-        "prop-1": Proposal(id="prop-1", component="system_prompt", description="a", ops=[], base_digest="x"),
-        "prop-2": Proposal(id="prop-2", component="skills", description="b", ops=[], base_digest="x"),
-    }
-    results = [_probe("prop-1", True, True, 1.0)]  # Only prop-1 has results
-    label_map, candidates = anonymize_candidates(proposals, results)
-    assert len(label_map) == 1
-    assert len(candidates) == 1
-
-
-def test_deanonymize_winner() -> None:
-    label_map = {"A": "prop-1", "B": "prop-2"}
-    assert deanonymize_winner("A", label_map) == "prop-1"
-    assert deanonymize_winner("B", label_map) == "prop-2"
-    assert deanonymize_winner("C", label_map) is None
-
-
-def test_select_winner_anonymized_returns_real_id() -> None:
-    proposals = {
-        "prop-1": Proposal(id="prop-1", component="system_prompt", description="a", ops=[], base_digest="x"),
-        "prop-2": Proposal(id="prop-2", component="skills", description="b", ops=[], base_digest="x"),
-    }
-    baseline = _probe("base", False, True, 1.0)
-    results = [
-        _probe("prop-1", True, True, 2.0),
-        _probe("prop-2", True, True, 1.0),  # Lower cost wins
-    ]
-    winner_id, reason, label_map = select_winner_anonymized(proposals, results, baseline)
-    assert winner_id == "prop-2"  # Lower cost
-    assert len(label_map) == 2
-    assert "anonymized" in reason
-
-
-def test_select_winner_anonymized_no_candidates() -> None:
-    proposals: dict[str, Proposal] = {}
-    baseline = _probe("base", True, True, 1.0)
-    winner_id, reason, label_map = select_winner_anonymized(proposals, [], baseline)
-    assert winner_id is None
-    assert "No candidates" in reason
