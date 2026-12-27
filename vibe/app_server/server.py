@@ -4051,7 +4051,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         if method == "h2/init":
             params = validate_params(H2InitParams, raw_params)
             # Extract current prompts as source for initial harness
-            source = _extract_current_prompts(root)
+            source = self._extract_current_prompts(root)
             result = h2_init(vibe_home, source)
             return DispatchResult(H2InitResponse(
                 ok=result.ok,
