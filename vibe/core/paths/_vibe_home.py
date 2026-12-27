@@ -21,7 +21,22 @@ AUTH_MECHANISM_FILE = GlobalPath(lambda: VIBE_HOME.path / "auth_mechanism.json")
 OIDC_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "oidc_tokens.json")
 OIDC_SEALED_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "oidc_tokens.sealed.json")
 MCP_OAUTH_TOKENS_FILE = GlobalPath(lambda: VIBE_HOME.path / "mcp_oauth_tokens.json")
-SESSION_LOG_DIR = GlobalPath(lambda: VIBE_HOME.path / "logs" / "session")
+def _session_log_dir() -> Path:
+    """Sessions always live in the canonical ~/.vibe/ store.
+
+    Vibex separates config (~/.vibex/) but shares the session store with
+    vibe so sessions are visible and resumable from either app — no copy,
+    no symlink, same files.
+    """
+    import os
+    if os.environ.get("VIBEX_MODE") == "1":
+        canonical = Path.home() / ".vibe" / "logs" / "session"
+        if canonical.is_dir():
+            return canonical
+    return VIBE_HOME.path / "logs" / "session"
+
+
+SESSION_LOG_DIR = GlobalPath(_session_log_dir)
 WORKTREES_DIR = GlobalPath(lambda: VIBE_HOME.path / "worktrees")
 # Every plugin's ``${PLUGIN_DATA}``: one folder per installed plugin, kept
 # between sessions and across updates (Agent Plugins 1.0 §9.1, DSK-2399).
