@@ -733,7 +733,8 @@ def offered_thinking_levels(
     if model.thinking_is_set and model.thinking not in offered:
         offered = _with_level(offered, model.thinking)
     from vibe.config_values import VIBEX_LEVELS
-    offered = (*offered, *VIBEX_LEVELS)
+    # Append Vibex levels, deduplicating in case they're already present
+    offered = (*offered, *[v for v in VIBEX_LEVELS if v not in offered])
     return offered
 
 
