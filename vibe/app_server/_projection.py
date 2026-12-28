@@ -112,7 +112,9 @@ def project_config_view(
     # Grouped by source; a model no known layer defines keeps its place, last.
     models = [available[alias] for alias in sources if alias in available]
     models += [model for alias, model in available.items() if alias not in sources]
-    active_facts = _route_facts(config, active_model, credentials=credentials)
+    active_facts = _route_facts(
+        config, active_model, credentials=credentials, compose_vibex_display=True
+    )
     return ConfigView(
         active_model=_project_model_config(
             active_model,
@@ -240,6 +242,7 @@ def _route_facts(
     model: ModelConfig,
     *,
     credentials: PlatformCredentialFactory | None = None,
+    compose_vibex_display: bool = False,
 ) -> _RouteFacts:
     """Where ``model`` compacts, unset thresholds included, the thinking level
     it runs, the levels a picker offers, and the warning when its threshold
@@ -267,10 +270,12 @@ def _route_facts(
     # level with the effort it runs at ("persistent, high"), so an effort
     # the persistence process changes stays visible. The effort sent to
     # the model provider is unchanged — this is display-only; the picker
-    # strips the ", effort" suffix to match rows.
+    # strips the ", effort" suffix to match rows. Composed only for the
+    # active model: the level retunes whichever model is active, so another
+    # model's row must show its own thinking, not the active level's.
     vibex_display = (
         config.vibex_level
-        if vibex_mode and is_vibex_level(config.vibex_level)
+        if compose_vibex_display and vibex_mode and is_vibex_level(config.vibex_level)
         else None
     )
 

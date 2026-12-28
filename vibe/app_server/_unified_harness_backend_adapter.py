@@ -17881,16 +17881,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if os.environ.get("VIBEX_MODE") == "1" and is_vibex_level(
                 params.reasoning_effort
             ):
-                # A pick that also switches models must not lose the switch:
-                # the level alone would retune the current model. Apply the
-                # model first, then the level, so its clamped effort and the
-                # thinking write land on the new model.
-                if params.model_alias:
-                    model_only = params.model_copy(update={"reasoning_effort": None})
-                    level_only = params.model_copy(update={"model_alias": None})
-                    await self.write_model_config(model_only)
-                    return await self.write_model_config(level_only)
-                return await self._write_vibex_level(params)
+                return await self._write_vibex_level_pick(params)
             # As the config saves it, so checks against the saved level match.
             level = standard_thinking_level(params.reasoning_effort)
             if not level:
@@ -17903,9 +17894,7 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if os.environ.get("VIBEX_MODE") == "1":
                 config = self._context.config_orchestrator.config
                 if getattr(config, "vibex_level", ""):
-                    await self._clear_vibex_level(
-                        params.session_id, params.session_only
-                    )
+                    await self._clear_vibex_level()
         if params.model_alias:
             await self._wait_for_model_to_arrive(params.model_alias)
             # A catalog alias picks its model, which the session then records.
@@ -17955,6 +17944,44 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if vibex_layer is not None
             else orchestrator.writable_layer_name
         )
+
+    async def _write_vibex_level_pick(
+        self, params: ModelConfigWriteParams
+    ) -> SessionBackendResult[ConfigWriteResponse]:
+        """Apply a Vibex level pick intercepted in ``write_model_config``.
+
+        A pick that also switches models must not lose the switch: the level
+        alone would retune the current model. Apply the model first, then the
+        level, so its clamped effort and the thinking write land on the new
+        model. During worktree setup both halves join the replay queue — the
+        model half through the standard path, the level half here — so the
+        configuration setup brings cannot drop either; the level half is
+        re-checked under the lock, since setup may have finished during the
+        model write, in which case it applies now instead.
+
+        A pure level pick takes the guards the standard pick path takes: no
+        write while a session rewrite is in flight, and the replay lock held
+        across the write so a setup finishing meanwhile replays this pick
+        rather than losing it.
+        """
+        if params.model_alias:
+            model_only = params.model_copy(update={"reasoning_effort": None})
+            level_only = params.model_copy(update={"model_alias": None})
+            written = await self.write_model_config(model_only)
+            if written.response.failures or written.response.rejected:
+                return written
+            if self._setup_in_progress():
+                async with self._model_pick_replay:
+                    if self._setup_in_progress():
+                        self._model_picks_after_setup.append(level_only)
+                        return written
+            return await self.write_model_config(level_only)
+        self._require_no_session_rewrite()
+        async with self._model_pick_replay:
+            written = await self._write_vibex_level(params)
+            if self._setup_in_progress() and not written.response.failures:
+                self._model_picks_after_setup.append(params)
+            return written
 
     async def _write_vibex_level(
         self, params: ModelConfigWriteParams
@@ -18016,7 +18043,9 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         from vibe.app_server._config_write import config_write_ops_to_patches
 
         patches = config_write_ops_to_patches(
-            config, ops, sparse_override_model_aliases=set()
+            config,
+            ops,
+            sparse_override_model_aliases=await self._context.config_orchestrator.sparse_override_model_aliases(),
         )
 
         try:
@@ -18053,39 +18082,88 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             )
         )
 
-    async def _clear_vibex_level(self, session_id: str, session_only: bool) -> None:
+    async def _clear_vibex_level(self) -> None:
         """Clear Vibex state when switching to a standard effort level.
 
         Uses `remove` ops (not `set` with defaults) so the user's original
-        values from config.toml are revealed, not overwritten.
-        """
-        config = self._context.config_orchestrator.config
-        target_layer = self._vibex_target_layer(session_only)
+        values from config.toml are revealed, not overwritten. Every layer a
+        Vibex pick could have written to is cleared, not just one: a level
+        picked session-only leaves its state in the overrides layer, and one
+        picked persistently in the Vibex layer, which sits above the user
+        layer and would shadow later picks.
 
-        ops = [
-            ConfigWriteOpWire(
-                op="remove", path="/system_prompt_id", target_layer=target_layer
-            ),
-            ConfigWriteOpWire(
-                op="remove", path="/vibex_level", target_layer=target_layer
-            ),
-            ConfigWriteOpWire(
-                op="remove", path="/vibex_persistent_effort", target_layer=target_layer
-            ),
-            ConfigWriteOpWire(
-                op="remove", path="/vibex_freehand_effort", target_layer=target_layer
-            ),
+        The per-model thinking writes are removed for every model alias: the
+        level retunes whichever model is active at each pick, so the model
+        active now may not be the one holding a stale write. Removed from
+        the overrides layer too, where a stale write would likewise shadow a
+        later persistent pick — at the cost that a session-only standard
+        effort pick for a non-active model, made before the Vibex level was
+        enabled, does not survive the transition back (a Vibex write cannot
+        be told apart from the user's own session pick).
+
+        A remove of a path absent from the target layer can fail the
+        layer's preflight, so every remove is emitted only for paths the
+        layer actually holds.
+        """
+        orchestrator = self._context.config_orchestrator
+        config = orchestrator.config
+
+        from jsonpointer import JsonPointer
+
+        from vibe.app_server._config_paths import model_thinking_path
+        from vibe.core.config.layers.vibex import VibexConfigLayer
+
+        layer_names = {OverridesLayer.NAME}
+        layer_names.update(
+            layer.name
+            for layer in orchestrator.layers
+            if isinstance(layer, VibexConfigLayer)
+        )
+
+        def layer_holds(layer_name: str, path: str) -> bool:
+            try:
+                data = orchestrator.get_layer(layer_name).cached_data
+            except KeyError:
+                return False
+            if data is None:
+                return False
+            sentinel = object()
+            return (
+                JsonPointer(path).resolve(data.model_dump(), sentinel) is not sentinel
+            )
+
+        top_level_paths = [
+            "/system_prompt_id",
+            "/vibex_level",
+            "/vibex_persistent_effort",
+            "/vibex_freehand_effort",
         ]
+        ops = [
+            ConfigWriteOpWire(op="remove", path=path, target_layer=layer_name)
+            for layer_name in sorted(layer_names)
+            for path in top_level_paths
+            if layer_holds(layer_name, path)
+        ]
+        ops.extend(
+            ConfigWriteOpWire(
+                op="remove",
+                path=model_thinking_path(alias),
+                target_layer=layer_name,
+            )
+            for layer_name in sorted(layer_names)
+            for alias in config.models
+            if layer_holds(layer_name, model_thinking_path(alias))
+        )
 
         from vibe.app_server._config_write import config_write_ops_to_patches
 
         patches = config_write_ops_to_patches(
-            config, ops, sparse_override_model_aliases=set()
+            config,
+            ops,
+            sparse_override_model_aliases=await orchestrator.sparse_override_model_aliases(),
         )
         try:
-            await self._context.config_orchestrator.apply_patch(
-                patches, reason="clear vibex level"
-            )
+            await orchestrator.apply_patch(patches, reason="clear vibex level")
         except Exception:
             pass  # Best-effort cleanup; the standard level write proceeds anyway
 
@@ -19831,11 +19909,20 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             picks = self._model_picks_after_setup
             self._model_picks_after_setup = []
             for pick in picks:
-                written = await (
-                    self._write_session_model_config(pick)
-                    if pick.session_only
-                    else self._write_default_model_config(pick)
-                )
+                # A Vibex level pick replays through its own writer: the
+                # standard writers would read its level as a thinking effort.
+                # The replay lock is already held, and this writer does not
+                # take it, so calling it here cannot deadlock.
+                if os.environ.get("VIBEX_MODE") == "1" and is_vibex_level(
+                    pick.reasoning_effort or ""
+                ):
+                    written = await self._write_vibex_level(pick)
+                else:
+                    written = await (
+                        self._write_session_model_config(pick)
+                        if pick.session_only
+                        else self._write_default_model_config(pick)
+                    )
                 if written.response.rejected or written.response.failures:
                     raise SessionBackendError(
                         ProtocolErrorCode.INVALID_PARAMS,
