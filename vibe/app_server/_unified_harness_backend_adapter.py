@@ -18108,8 +18108,6 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
 
-        from jsonpointer import JsonPointer
-
         from vibe.app_server._config_paths import model_thinking_path
         from vibe.core.config.layers.vibex import VibexConfigLayer
 
@@ -18127,10 +18125,16 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                 return False
             if data is None:
                 return False
-            sentinel = object()
-            return (
-                JsonPointer(path).resolve(data.model_dump(), sentinel) is not sentinel
-            )
+            # Walk the pointer by hand: the paths here are top-level keys and
+            # /models/<alias>/thinking, and a manual walk keeps jsonpointer
+            # out of this module's function-level imports.
+            node: Any = data.model_dump()
+            for token in path.lstrip("/").split("/"):
+                token = token.replace("~1", "/").replace("~0", "~")
+                if not isinstance(node, dict) or token not in node:
+                    return False
+                node = node[token]
+            return True
 
         top_level_paths = [
             "/system_prompt_id",
