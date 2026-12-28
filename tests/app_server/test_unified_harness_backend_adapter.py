@@ -10477,6 +10477,115 @@ async def test_a_pick_that_switches_models_and_sets_a_persistence_level_does_bot
 
 
 @pytest.mark.asyncio
+async def test_a_standard_level_pick_clears_a_session_persistence_level_from_the_overrides_layer(
+    monkeypatch: pytest.MonkeyPatch, process_services: ProcessServices, tmp_path: Path
+) -> None:
+    """*Prepare*: A live Unified adapter, whose config orchestrator stacks
+    real layers.
+    *Do*: Pick a persistence level session-only (state lands in the
+    overrides layer), then a standard level persistently (which writes below
+    it).
+    *Assert*: The clear reaches the overrides layer the persistence pick
+    wrote to, not only the layer the standard pick targets: neither the
+    level nor the effort it wrote to the model survives to shadow the
+    standard pick.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from vibe.app_server._runtime import HarnessProcess
+    from vibe.app_server._unified_harness_backend_adapter import (
+        UnifiedHarnessBackendAdapter,
+        UnifiedSessionSettings,
+    )
+    from vibe.app_server.protocol import ModelConfigWriteParams
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    process = HarnessProcess(services=process_services)
+    context = await process.build_unified_session_context(
+        SessionOptions(cwd=str(tmp_path))
+    )
+    session = _RecordingSession()
+    adapter = UnifiedHarnessBackendAdapter(
+        cast(Any, session),
+        context,
+        context.derive(UnifiedSessionSettings()),
+        runtime_host=LOCAL_RUNTIME,
+        session_hosts=NO_SESSION_HOSTS,
+    )
+
+    written = await adapter.write_model_config(
+        ModelConfigWriteParams(
+            session_id=_RecordingSession.session_id,
+            reasoning_effort="persistent",
+            persistence_level_effort="low",
+            session_only=True,
+        )
+    )
+    assert written.response.failures == []
+    config = context.config_orchestrator.config
+    assert config.persistence_level == "persistent"
+    stale_effort = config.get_active_model().thinking
+    assert stale_effort != "high"
+
+    written = await adapter.write_model_config(
+        ModelConfigWriteParams(
+            session_id=_RecordingSession.session_id, reasoning_effort="high"
+        )
+    )
+    assert written.response.failures == []
+    config = context.config_orchestrator.config
+    assert config.persistence_level == ""
+    assert config.system_prompt_id != "cli_autonomous"
+    # The stale effort the persistence pick wrote to the overrides layer must
+    # not shadow the "high" the standard pick wrote to the layer below it.
+    assert config.get_active_model().thinking == "high"
+
+
+@pytest.mark.asyncio
+async def test_a_combined_model_and_persistence_level_pick_made_during_setup_replays_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """*Prepare*: A session whose worktree setup is held open.
+    *Do*: Pick a model together with a persistence level, then let setup
+    finish.
+    *Assert*: Both halves join the replay queue — the model half through the
+    standard path, the level half through the persistence intercept — and
+    after setup the session runs the picked model at the picked level.
+    """
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    host = cast(Any, _harness_backend_host(_two_models()))
+    options = SessionOptions(cwd=str(tmp_path))
+    backend = (await host.start(SessionStartParams(agent_config=options))).backend
+    checkout_done = asyncio.Event()
+
+    async def setup() -> WorktreeResolution:
+        await checkout_done.wait()
+        await host._move_session(backend, options)
+        return WorktreeResolution(options=options)
+
+    backend.defer_turns(setup())
+    try:
+        written = await backend.write_model_config(
+            ModelConfigWriteParams(
+                session_id=backend.session_id,
+                model_alias="picked",
+                reasoning_effort="persistent",
+            )
+        )
+        assert written.response.failures == []
+        queued = backend._model_picks_after_setup
+        assert [pick.reasoning_effort for pick in queued] == [None, "persistent"]
+        assert queued[1].model_alias is None
+
+        checkout_done.set()
+        await backend._await_deferred_setup()
+        config = backend._context.config_orchestrator.config
+        assert config.get_active_model().alias == "picked"
+        assert config.persistence_level == "persistent"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("queued", "paused", "editing", "pins"),
     [

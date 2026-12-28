@@ -576,6 +576,37 @@ def test_config_view_shows_the_persistence_level_with_its_live_effort() -> None:
     assert not any("," in level for level in levels)
 
 
+def test_config_view_composes_the_persistence_display_only_for_the_active_model() -> (
+    None
+):
+    """*Prepare*: A persistence level active, two models.
+    *Do*: Project the config view.
+    *Assert*: The active model's row shows the level with its effort; every
+    other model's row shows its own thinking — the level retunes whichever
+    model is active, so composing it into another model's row would
+    misreport that model's effort.
+    """
+    from vibe.core.config import ModelConfig
+
+    models = [
+        ModelConfig(name="zai-glm-5-3", provider="mistral", alias="glm"),
+        ModelConfig(name="model-a", provider="mistral", alias="alpha"),
+    ]
+    view = project_config_view(
+        build_test_vibe_config(
+            models=models, active_model="glm", persistence_level="persistent"
+        )
+    )
+
+    assert view.active_model.alias == "glm"
+    assert view.active_model.thinking.startswith("persistent")
+    for model in view.models:
+        if model.alias == "glm":
+            assert model.thinking.startswith("persistent")
+        else:
+            assert "persistent" not in model.thinking
+
+
 @pytest.mark.parametrize(
     ("written", "levels", "runs"),
     [(None, None, "low"), ("high", None, "high"), (None, ["low", "high"], "high")],
