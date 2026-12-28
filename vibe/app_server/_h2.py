@@ -15,6 +15,7 @@ Design principles (from pi-harness2):
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
@@ -23,10 +24,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import tempfile
 import threading
 import time
 from typing import Any
+import uuid
 
 # ─── Paths ────────────────────────────────────────────────────────────────
 
@@ -64,9 +67,20 @@ def ledger_path(vibe_home: Path) -> Path:
 
 
 def backup_dir(vibe_home: Path, tag: str) -> Path:
-    """Timestamped backup directory."""
-    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    """Timestamped backup directory.
+
+    Microsecond resolution: two mutations in the same second must not share
+    a backup directory — the second would skip its copy (the directory
+    exists) and its rollback point would hold the first mutation's content.
+    """
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     return vibe_home / f"harness.bak-{tag}-{ts}"
+
+
+# Backup+swap pairs serialize on this lock: two concurrent mutations could
+# otherwise interleave their backups and swaps, and each roll back over the
+# other's work. Held by load, reset and adopt around backup + swap.
+HARNESS_MUTATION_LOCK = threading.Lock()
 
 
 # ─── Harness file surface (deny-by-default allowlist) ────────────────────
@@ -388,14 +402,14 @@ def h2_load(vibe_home: Path, ref: str) -> H2Result:
 
     hd = harness_dir(vibe_home)
 
-    # Backup current live harness (same-second loads share a timestamp;
-    # the existing backup holds identical content, so skip the copy)
-    backup = backup_dir(vibe_home, "manual")
-    if hd.exists() and not backup.exists():
-        shutil.copytree(hd, backup)
+    with HARNESS_MUTATION_LOCK:
+        # Back up the current live harness before the swap.
+        backup = backup_dir(vibe_home, "manual")
+        if hd.exists():
+            shutil.copytree(hd, backup)
 
-    # Atomic swap: stage → rename
-    return _atomic_swap(vibe_home, src, hd, f"load:{name}")
+        # Atomic swap: stage → rename
+        return _atomic_swap(vibe_home, src, hd, f"load:{name}")
 
 
 def h2_reset(vibe_home: Path, backup_id: str | None = None) -> H2Result:
@@ -416,12 +430,13 @@ def h2_reset(vibe_home: Path, backup_id: str | None = None) -> H2Result:
                 ok=False, message="Factory defaults not found. Run /h2 init first."
             )
 
-    # Backup current before reset (skip if a same-second backup already exists)
-    backup = backup_dir(vibe_home, "pre-reset")
-    if hd.exists() and not backup.exists():
-        shutil.copytree(hd, backup)
+    with HARNESS_MUTATION_LOCK:
+        # Back up the current live harness before the reset.
+        backup = backup_dir(vibe_home, "pre-reset")
+        if hd.exists():
+            shutil.copytree(hd, backup)
 
-    return _atomic_swap(vibe_home, src, hd, f"reset:{backup_id or 'factory'}")
+        return _atomic_swap(vibe_home, src, hd, f"reset:{backup_id or 'factory'}")
 
 
 def h2_list(vibe_home: Path) -> H2Result:
@@ -462,12 +477,22 @@ def h2_list(vibe_home: Path) -> H2Result:
 
 
 def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
-    """Atomically replace dest with src contents. Rollback on failure."""
+    """Atomically replace dest with src contents. Rollback on failure.
+
+    The two renames are not crash-atomic as a pair: a crash between them
+    leaves dest missing and the previous content in the ``.old-*``
+    directory, which ``/h2 list`` shows among backups for manual recovery.
+    Concurrent swaps are kept apart by the unique staging names and by
+    ``HARNESS_MUTATION_LOCK`` at the call sites.
+    """
     # The tag reaches the filesystem as part of the staging directory's name:
     # keep it to safe characters whatever the caller passed.
     safe_tag = re.sub(r"[^A-Za-z0-9_.-]", "-", tag)[:80]
+    unique = uuid.uuid4().hex[:8]
     # Stage: copy src to a sibling temp directory
-    stage = dest.parent / f".{dest.name}.staging-{safe_tag}"
+    stage = dest.parent / f".{dest.name}.staging-{safe_tag}-{unique}"
+    old = dest.parent / f".{dest.name}.old-{safe_tag}-{unique}"
+    swapped = False
     try:
         if stage.exists():
             shutil.rmtree(stage)
@@ -481,10 +506,10 @@ def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
             return H2Result(ok=False, message=f"Validation failed: {'; '.join(errors)}")
 
         # Swap: remove old, rename stage → dest
-        old = dest.parent / f".{dest.name}.old-{safe_tag}"
         if dest.exists():
             dest.rename(old)
         stage.rename(dest)
+        swapped = True
 
         # Clean up old
         if old.exists():
@@ -501,9 +526,13 @@ def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
         # Rollback
         if stage.exists():
             shutil.rmtree(stage)
-        old = dest.parent / f".{dest.name}.old-{safe_tag}"
         if old.exists() and not dest.exists():
             old.rename(dest)
+        if swapped:
+            # The swap itself succeeded; only the cleanup or the ledger write
+            # failed. The new harness is live — say so, rather than claiming
+            # a rollback that did not happen.
+            return H2Result(ok=False, message=f"Swapped, but cleanup failed: {exc}")
         return H2Result(ok=False, message=f"Swap failed, rolled back: {exc}")
 
 
@@ -522,8 +551,8 @@ def _ledger_append(vibe_home: Path, entry: dict[str, Any]) -> None:
         f.write(json.dumps(entry) + "\n")
 
 
-def read_ledger(vibe_home: Path, limit: int = 50) -> list[dict[str, Any]]:
-    """Read recent ledger entries."""
+def read_ledger(vibe_home: Path, limit: int | None = 50) -> list[dict[str, Any]]:
+    """Read recent ledger entries; ``None`` reads all of them."""
     lp = ledger_path(vibe_home)
     if not lp.exists():
         return []
@@ -536,7 +565,7 @@ def read_ledger(vibe_home: Path, limit: int = 50) -> list[dict[str, Any]]:
                     entries.append(json.loads(line))
                 except json.JSONDecodeError:
                     pass
-    return entries[-limit:]
+    return entries[-limit:] if limit is not None else entries
 
 
 # ─── Probe Runner (Phase 2) ──────────────────────────────────────────────
@@ -701,9 +730,11 @@ def build_judge_prompt(task: str, trajectory: str) -> str:
 
 def parse_judge_response(response_text: str) -> dict[str, Any]:
     """Parse the judge's JSON response. Returns dict with verdict/score/evidence."""
-    # Try to extract JSON from the response (may be wrapped in markdown)
-    json_match = re.search(r"\{.*\}", response_text, re.DOTALL)
-    if not json_match:
+    # Decode the first JSON object rather than matching a greedy regex:
+    # ``\{.*\}`` swallows everything between the first brace and the last,
+    # including trailing prose and sibling objects.
+    start = response_text.find("{")
+    if start < 0:
         return {
             "verdict": "unavailable",
             "score": 0.0,
@@ -711,7 +742,9 @@ def parse_judge_response(response_text: str) -> dict[str, Any]:
             "notes": "No JSON found in judge response",
         }
     try:
-        data = json.loads(json_match.group())
+        data, _ = json.JSONDecoder().raw_decode(response_text[start:])
+        if not isinstance(data, dict):
+            raise TypeError("judge response is not a JSON object")
         verdict = data.get("verdict", "unavailable")
         if verdict not in {"pass", "partial", "fail", "unavailable"}:
             verdict = "unavailable"
@@ -733,14 +766,41 @@ def parse_judge_response(response_text: str) -> dict[str, Any]:
 # ─── Probe Execution (Phase 2) ───────────────────────────────────────────
 
 
+# Operations variables a headless run forwards besides the core ones and the
+# API keys its caller allowlists: proxy, CA and locale settings a proxied or
+# corporate machine needs to reach the provider.
+_HEADLESS_OPS_ENV_VARS = (
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+)
+
+
 def _headless_env(
     *,
     vibe_home: Path | None = None,
     harness_dir: Path | None = None,
     session_log_dir: Path | None = None,
+    api_key_env_vars: Collection[str] = (),
 ) -> dict[str, str]:
-    """Environment for a spawned headless vibex: core vars plus an API-key
-    allowlist, nothing else. Probes stay out of the shared session store.
+    """Environment for a spawned headless vibex: core vars, the API keys the
+    caller allowlists, and the proxy/CA/locale vars — nothing else.
+
+    The API-key allowlist is explicit, built by the caller from the providers
+    the config names: a substring match on the parent environment would sweep
+    up unrelated secrets (AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN). Probes stay
+    out of the shared session store.
     """
     env = {
         "PATH": os.environ.get("PATH", ""),
@@ -753,10 +813,22 @@ def _headless_env(
         env["VIBE_HARNESS_DIR"] = str(harness_dir)
     if session_log_dir:
         env["VIBE_SESSION_LOG_DIR"] = str(session_log_dir)
-    for key in os.environ:
-        if any(suffix in key.upper() for suffix in ("_API_KEY", "_TOKEN", "_SECRET")):
+    for key in (*api_key_env_vars, *_HEADLESS_OPS_ENV_VARS):
+        if key in os.environ:
             env[key] = os.environ[key]
     return env
+
+
+def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+    """Kill the whole process group, not just the direct child.
+
+    The headless run spawns children of its own; signalling only the direct
+    child leaves them running after the probe is gone.
+    """
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
 
 
 async def _run_headless(
@@ -773,15 +845,24 @@ async def _run_headless(
         env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
         stdout, stderr = await asyncio.wait_for(
             proc.communicate(), timeout=timeout_seconds
         )
     except TimeoutError:
-        proc.kill()
+        _kill_process_group(proc)
         await proc.wait()
         return "", "", None
+    except BaseException:
+        # Cancellation or any other failure must not leak the child.
+        _kill_process_group(proc)
+        try:
+            await proc.wait()
+        except BaseException:
+            pass
+        raise
     return (
         stdout.decode("utf-8", errors="replace"),
         stderr.decode("utf-8", errors="replace"),
@@ -800,6 +881,7 @@ async def run_probe(
     max_price_usd: float = 0.50,
     time_limit_seconds: float = 120.0,
     vibe_bin: str = "vibex",
+    api_key_env_vars: Collection[str] = (),
 ) -> ProbeResult:
     """Run a single probe: stage harness, spawn headless vibe, collect trajectory.
 
@@ -826,6 +908,7 @@ async def run_probe(
             vibe_home=vibe_home,
             harness_dir=ws / "harness",
             session_log_dir=cand_dir / "sessions",
+            api_key_env_vars=api_key_env_vars,
         )
 
         # Spawn headless vibe
@@ -903,6 +986,7 @@ async def call_headless_llm(
     time_limit_seconds: float = 60.0,
     vibe_bin: str = "vibex",
     vibe_home: Path | None = None,
+    api_key_env_vars: Collection[str] = (),
 ) -> str:
     """Make a one-shot LLM call via headless vibex.
 
@@ -910,7 +994,13 @@ async def call_headless_llm(
     """
     ws = Path(tempfile.mkdtemp(prefix="h2-llm-"))
     try:
-        env = _headless_env(vibe_home=vibe_home)
+        # The call's sessions stay inside its own workspace, out of the
+        # shared session store.
+        env = _headless_env(
+            vibe_home=vibe_home,
+            session_log_dir=ws / "sessions",
+            api_key_env_vars=api_key_env_vars,
+        )
 
         # Build the full prompt
         full_prompt = prompt
@@ -997,11 +1087,13 @@ def _valid_edits(item: Any) -> dict[str, str]:
 
 def parse_proposer_response(response_text: str) -> list[dict[str, str]]:
     """Parse the proposer's JSON array response."""
-    json_match = re.search(r"\[.*\]", response_text, re.DOTALL)
-    if not json_match:
+    # Decode the first JSON array rather than matching a greedy regex (see
+    # parse_judge_response).
+    start = response_text.find("[")
+    if start < 0:
         return []
     try:
-        data = json.loads(json_match.group())
+        data, _ = json.JSONDecoder().raw_decode(response_text[start:])
         if not isinstance(data, list):
             return []
         result = []

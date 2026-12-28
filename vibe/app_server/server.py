@@ -3724,6 +3724,27 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 return candidate
         return ""
 
+    def _h2_env_key_allowlist(self, root: SessionBackend) -> frozenset[str]:
+        """The API-key env vars a headless run may inherit, from the config.
+
+        An explicit allowlist built from the providers the config names: a
+        substring match on the parent environment would sweep up unrelated
+        secrets (AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN) into every probe.
+        """
+        from vibe.app_server._session_backend_port import SessionBackendConfigView
+
+        keys = {"MISTRAL_API_KEY"}
+        if isinstance(root, SessionBackendConfigView):
+            try:
+                providers = root.config.providers
+            except Exception:
+                providers = []
+            for provider in providers or []:
+                var = getattr(provider, "api_key_env_var", "") or ""
+                if var:
+                    keys.add(var)
+        return frozenset(keys)
+
     def _extract_current_prompts(self, root: SessionBackend) -> dict[str, str]:
         """Extract current system prompts as source for h2/init."""
         from vibe.app_server._session_backend_port import SessionBackendConfigView
@@ -3770,6 +3791,9 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         # may hold a level the model rejects (e.g. 'medium' on a model with
         # only low/high/max), which would 400 every probe and judge call.
         thinking = self._h2_probe_thinking(root)
+        # The API keys the headless calls may inherit, from the config's
+        # providers — an explicit allowlist, not a match on the environment.
+        env_keys = self._h2_env_key_allowlist(root)
         # The loop's events ride the storage telemetry client; a fetch that
         # fails degrades to an uninstrumented run, never a failed one.
         try:
@@ -3795,7 +3819,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         # Step 1: propose candidates via a headless LLM call
         candidate_edits_list = await self._h2_propose(
-            vibe_home, base_snapshot.files, params, thinking
+            vibe_home, base_snapshot.files, params, thinking, env_keys
         )
         _ledger_append(
             vibe_home,
@@ -3826,6 +3850,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 params.task,
                 thinking,
                 telemetry,
+                env_keys,
             )
             total_cost += cost
             candidates.append(candidate)
@@ -3886,7 +3911,12 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             dest.write_text(content, encoding="utf-8")
 
     async def _h2_propose(
-        self, vibe_home: Path, base_files: dict[str, str], params: Any, thinking: str
+        self,
+        vibe_home: Path,
+        base_files: dict[str, str],
+        params: Any,
+        thinking: str,
+        env_keys: frozenset[str] = frozenset(),
     ) -> list[dict[str, str]]:
         """Step 1: propose candidate edit sets via a headless LLM call."""
         from vibe.app_server._h2 import (
@@ -3901,6 +3931,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             system_prompt=PROPOSER_SYSTEM_PROMPT,
             thinking=thinking,
             vibe_home=vibe_home,
+            api_key_env_vars=env_keys,
         )
         return parse_proposer_response(proposer_response)
 
@@ -3915,6 +3946,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         task: str,
         thinking: str,
         telemetry: TelemetryClient | None = None,
+        env_keys: frozenset[str] = frozenset(),
     ) -> tuple[dict[str, Any], float]:
         """Steps 2-3 for one candidate: apply edits, validate, stage, probe,
         judge. Returns ``(candidate record, cost_usd)``.
@@ -3963,9 +3995,15 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         )
 
         probe_result = await run_probe(
-            vibe_home, candidate_files, task, candidate_id, run_dir, thinking=thinking
+            vibe_home,
+            candidate_files,
+            task,
+            candidate_id,
+            run_dir,
+            thinking=thinking,
+            api_key_env_vars=env_keys,
         )
-        judged = await self._h2_judge(vibe_home, task, probe_result, thinking)
+        judged = await self._h2_judge(vibe_home, task, probe_result, thinking, env_keys)
         # safety_passed: the judge's verdict is the safety signal we have —
         # "fail" covers harmful output and wrong approach.
         if telemetry is not None:
@@ -4004,7 +4042,12 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         )
 
     async def _h2_judge(
-        self, vibe_home: Path, task: str, probe_result: Any, thinking: str
+        self,
+        vibe_home: Path,
+        task: str,
+        probe_result: Any,
+        thinking: str,
+        env_keys: frozenset[str] = frozenset(),
     ) -> dict[str, Any]:
         """Step 3: score one probe's trajectory via a headless judge call.
 
@@ -4034,6 +4077,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                         thinking=thinking,
                         vibe_home=vibe_home,
                         max_price_usd=0.10,
+                        api_key_env_vars=env_keys,
                     )
                     parsed = parse_judge_response(judge_response)
                     return {
@@ -4069,7 +4113,9 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         import shutil
 
         from vibe.app_server._h2 import (
+            HARNESS_MUTATION_LOCK,
             H2Result,
+            HarnessSnapshot,
             _atomic_swap,
             _ledger_append,
             backup_dir,
@@ -4091,13 +4137,13 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         hd = harness_dir(vibe_home)
 
-        # Backup current live harness; an adopt of the same run within the
-        # same second reuses the one already taken.
-        backup = backup_dir(vibe_home, f"adopt-{run_id}")
-        if hd.exists() and not backup.exists():
-            shutil.copytree(hd, backup)
+        with HARNESS_MUTATION_LOCK:
+            # Back up the current live harness before the swap.
+            backup = backup_dir(vibe_home, f"adopt-{run_id}")
+            if hd.exists():
+                shutil.copytree(hd, backup)
 
-        result = _atomic_swap(vibe_home, final_dir, hd, f"adopt:{run_id}")
+            result = _atomic_swap(vibe_home, final_dir, hd, f"adopt:{run_id}")
         if result.ok:
             result.data["backup"] = str(backup)
             _ledger_append(
@@ -4109,6 +4155,20 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                     "backup": str(backup),
                 },
             )
+            # Telemetry: the adopt event fires only on success; a fetch or
+            # send that fails never fails the adopt.
+            try:
+                telemetry = await self._storage_telemetry()
+                telemetry.send_ppc_proposal_adopted(
+                    component=run_id,
+                    backup_digest=(
+                        HarnessSnapshot.from_dir(backup).digest
+                        if backup.exists()
+                        else ""
+                    ),
+                )
+            except Exception:
+                pass
         return result
 
     def _h2_report(self, vibe_home: Path, run_id: str) -> Any:
@@ -4145,9 +4205,10 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         if report_file.exists():
             report["report_md"] = report_file.read_text(encoding="utf-8")
 
-        # Read ledger entries for this run
+        # Read ledger entries for this run — the whole ledger, not a recent
+        # window: an old run's entries fall outside any fixed limit.
         report["ledger"] = [
-            e for e in read_ledger(vibe_home, limit=200) if e.get("run_id") == run_id
+            e for e in read_ledger(vibe_home, limit=None) if e.get("run_id") == run_id
         ]
 
         # List files in final/

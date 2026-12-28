@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from vibe.app_server._h2 import h2_init, h2_list, h2_load, h2_reset, h2_save
 
 PROMPTS = {"systemprompt.md": "You are vibex.", "tool_guidance.md": "Use tools."}
@@ -260,3 +262,180 @@ def test_load_harness_prompt_composes_files(tmp_path):
     (full / "tool_guidance.md").write_text("TOOLS")
     (full / "guardrails.md").write_text("RULES")
     assert load_harness_prompt(full) == "SYSTEM\n\nTOOLS\n\nRULES"
+
+
+# ─── Review fixes: env allowlist, process groups, swap honesty, parsing ────
+
+
+def test_headless_env_forwards_only_allowlisted_keys(monkeypatch):
+    """The env a probe inherits names its keys explicitly: an allowlisted API
+    key and the proxy vars cross over; unrelated secrets do not — a substring
+    match would sweep up AWS_SECRET_ACCESS_KEY and GITHUB_TOKEN.
+    """
+    from vibe.app_server._h2 import _headless_env
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "mistral-key")
+    monkeypatch.setenv("ZAI_API_KEY", "zai-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy:8080")
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/cert.pem")
+
+    env = _headless_env(api_key_env_vars={"MISTRAL_API_KEY", "ZAI_API_KEY"})
+
+    assert env["MISTRAL_API_KEY"] == "mistral-key"
+    assert env["ZAI_API_KEY"] == "zai-key"
+    assert env["HTTPS_PROXY"] == "http://proxy:8080"
+    assert env["SSL_CERT_FILE"] == "/etc/ssl/cert.pem"
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert "GITHUB_TOKEN" not in env
+    # Nothing unlisted crosses over, whatever its name: every forwarded var
+    # is a core var, an allowlisted key, or an operations var.
+    from vibe.app_server._h2 import _HEADLESS_OPS_ENV_VARS
+
+    allowed = (
+        {"PATH", "HOME", "VIBEX_MODE", "MISTRAL_API_KEY", "ZAI_API_KEY"}
+        | set(_HEADLESS_OPS_ENV_VARS)
+    )
+    leaked = set(env) - allowed
+    assert not leaked, f"unexpected env vars forwarded: {leaked}"
+
+
+def test_headless_env_forwards_nothing_unset(monkeypatch):
+    """An allowlisted key that is not set in the parent adds nothing."""
+    from vibe.app_server._h2 import _headless_env
+
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    env = _headless_env(api_key_env_vars={"MISTRAL_API_KEY"})
+    assert "MISTRAL_API_KEY" not in env
+
+
+def test_backup_dirs_are_unique_per_call(tmp_path):
+    """Two backups in the same microsecond-scale burst never share a
+    directory: the second mutation's rollback point must hold its own
+    content, not the first's.
+    """
+    from vibe.app_server._h2 import backup_dir
+
+    first = backup_dir(tmp_path, "manual")
+    second = backup_dir(tmp_path, "manual")
+    assert first != second
+
+
+def test_atomic_swap_reports_cleanup_failure_honestly(tmp_path, monkeypatch):
+    """When the swap succeeded but the old-directory cleanup fails, the
+    result says the new harness is live — not that a rollback happened.
+    """
+    import shutil
+
+    from vibe.app_server import _h2
+
+    home = _init(tmp_path)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "systemprompt.md").write_text("NEW")
+    dest = home / "harness"
+
+    real_rmtree = shutil.rmtree
+
+    def failing_rmtree(path, *args, **kwargs):
+        if ".old-" in str(path):
+            raise OSError("simulated cleanup failure")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(_h2.shutil, "rmtree", failing_rmtree)
+    result = _h2._atomic_swap(home, src, dest, "test")
+
+    assert not result.ok
+    assert result.message.startswith("Swapped, but cleanup failed")
+    # The new content is live despite the failure.
+    assert (dest / "systemprompt.md").read_text() == "NEW"
+
+
+def test_parse_judge_response_ignores_trailing_prose():
+    """A greedy brace match swallows everything to the last brace; the
+    decoder reads the first JSON object and stops.
+    """
+    from vibe.app_server._h2 import parse_judge_response
+
+    parsed = parse_judge_response(
+        'Here is my verdict: {"verdict": "pass", "score": 0.9, "evidence": ["ok"]}\n'
+        "Let me know if you need more detail {not json}."
+    )
+    assert parsed["verdict"] == "pass"
+    assert parsed["score"] == 0.9
+    assert parsed["evidence"] == ["ok"]
+
+
+def test_parse_proposer_response_ignores_trailing_prose():
+    """Same for the proposer's array: decode the first array, stop there."""
+    from vibe.app_server._h2 import parse_proposer_response
+
+    parsed = parse_proposer_response(
+        '[{"systemprompt.md": "Better prompt."}]\nDone. [not json]'
+    )
+    assert parsed == [{"systemprompt.md": "Better prompt."}]
+
+
+def test_read_ledger_without_limit_reads_everything(tmp_path):
+    """A report for an old run must see its entries: no fixed window."""
+    from vibe.app_server._h2 import _ledger_append, read_ledger
+
+    home = tmp_path / "vibe-home"
+    home.mkdir()
+    for i in range(300):
+        _ledger_append(home, {"op": "probe", "run_id": f"run-{i}"})
+
+    assert len(read_ledger(home)) == 50
+    assert len(read_ledger(home, limit=None)) == 300
+    old = [e for e in read_ledger(home, limit=None) if e["run_id"] == "run-0"]
+    assert len(old) == 1
+
+
+@pytest.mark.asyncio
+async def test_run_headless_kills_the_process_group_on_cancel(tmp_path):
+    """Cancelling a probe kills the whole process group: the headless run's
+    own children must not outlive it. The parent writes its child's PID to a
+    file; after the cancel, that PID must be gone.
+    """
+    import asyncio
+    import os
+    import sys
+
+    from vibe.app_server._h2 import _run_headless
+
+    pid_file = tmp_path / "child.pid"
+    child_code = "import time; time.sleep(60)"
+    parent_code = (
+        "import subprocess, sys, time; "
+        f"p = subprocess.Popen([sys.executable, '-c', {child_code!r}]); "
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
+        "time.sleep(60)"
+    )
+    task = asyncio.create_task(
+        _run_headless(
+            [sys.executable, "-c", parent_code],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout_seconds=60,
+        )
+    )
+    for _ in range(100):
+        if pid_file.exists():
+            break
+        await asyncio.sleep(0.05)
+    assert pid_file.exists(), "parent never spawned its child"
+    child_pid = int(pid_file.read_text())
+
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+    await asyncio.sleep(0.3)
+    try:
+        os.kill(child_pid, 0)
+    except ProcessLookupError:
+        return  # dead — the group kill reached the grandchild
+    raise AssertionError(f"child process {child_pid} survived the cancel")

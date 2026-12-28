@@ -812,7 +812,6 @@ class SessionContinueResponse(EventWatermarkResponse):
 class H2InitParams(ProtocolModel):
     """Initialize the harness directory from current prompts."""
 
-    session_id: str = ""
 
 
 class H2InitResponse(ProtocolModel):
@@ -823,7 +822,7 @@ class H2InitResponse(ProtocolModel):
 
 
 class H2StatusParams(ProtocolModel):
-    session_id: str = ""
+    """Show the current harness status. Takes no parameters."""
 
 
 class H2StatusResponse(ProtocolModel):
@@ -839,7 +838,6 @@ class H2StatusResponse(ProtocolModel):
 
 
 class H2SaveParams(ProtocolModel):
-    session_id: str = ""
     name: str
 
 
@@ -851,7 +849,6 @@ class H2SaveResponse(ProtocolModel):
 
 
 class H2LoadParams(ProtocolModel):
-    session_id: str = ""
     name: str
 
 
@@ -862,7 +859,6 @@ class H2LoadResponse(ProtocolModel):
 
 
 class H2ResetParams(ProtocolModel):
-    session_id: str = ""
     backup_id: str | None = None
 
 
@@ -873,7 +869,7 @@ class H2ResetResponse(ProtocolModel):
 
 
 class H2ListParams(ProtocolModel):
-    session_id: str = ""
+    """List saves, backups, and runs. Takes no parameters."""
 
 
 class H2ListResponse(ProtocolModel):
@@ -887,9 +883,8 @@ class H2ListResponse(ProtocolModel):
 class H2RunParams(ProtocolModel):
     """Run the optimization loop on a task."""
 
-    session_id: str = ""
     task: str
-    max_candidates: int = 3
+    max_candidates: int = Field(default=3, ge=1, le=8)
 
 
 class H2RunResponse(ProtocolModel):
@@ -904,7 +899,6 @@ class H2RunResponse(ProtocolModel):
 class H2AdoptParams(ProtocolModel):
     """Adopt a run's results into the live harness."""
 
-    session_id: str = ""
     run_id: str
 
 
@@ -916,7 +910,6 @@ class H2AdoptResponse(ProtocolModel):
 
 
 class H2ReportParams(ProtocolModel):
-    session_id: str = ""
     run_id: str
 
 
