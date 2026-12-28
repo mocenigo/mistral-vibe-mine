@@ -18032,6 +18032,29 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         # Dynamically set the effort level on the active model.
         # The persistence process decides this, not a pre-set base level.
         ops.extend(_persistence_model_effort_ops(config, effort, target_layer))
+        # A saved pick also pins the session to the effort, as the standard
+        # path does. The overrides layer sits above the layers a saved pick
+        # writes, so without this write a stale entry there — an earlier
+        # session-only pick — shadows the saved effort: the session keeps
+        # running, and showing, the old one whatever the config files say.
+        if not params.session_only:
+            try:
+                active = config.get_active_model()
+            except Exception:
+                active = None
+            if active is not None and model_thinking_is_session_writable(
+                self._context.config_orchestrator, active.alias
+            ):
+                from vibe.app_server._config_paths import model_thinking_path
+
+                ops.append(
+                    ConfigWriteOpWire(
+                        op="set",
+                        path=model_thinking_path(active.alias),
+                        value=effort,
+                        target_layer=OverridesLayer.NAME,
+                    )
+                )
 
         from vibe.app_server._config_write import config_write_ops_to_patches
 
