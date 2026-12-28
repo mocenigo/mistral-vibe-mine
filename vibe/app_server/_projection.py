@@ -28,7 +28,11 @@ from vibe.app_server.models import (
     DebugLogPage,
     SkillSummary,
 )
-from vibe.config_values import ThinkingLevel
+from vibe.config_values import (
+    ThinkingLevel,
+    append_persistence_levels,
+    is_persistence_level,
+)
 from vibe.core.agents import AgentManager, AgentProfile
 from vibe.core.config import (
     ModelConfig,
@@ -113,10 +117,7 @@ def project_config_view(
     models = [available[alias] for alias in sources if alias in available]
     models += [model for alias, model in available.items() if alias not in sources]
     active_facts = _route_facts(
-        config,
-        active_model,
-        credentials=credentials,
-        compose_persistence_display=True,
+        config, active_model, credentials=credentials, compose_persistence_display=True
     )
     return ConfigView(
         active_model=_project_model_config(
@@ -261,7 +262,6 @@ def _route_facts(
         ModelFactsError,
         compile_agent_route_facts,
     )
-    from vibe.config_values import append_persistence_levels, is_persistence_level
 
     # When a persistence level is active, the status line shows the
     # level with the effort it runs at ("persistent, high"), so an effort
