@@ -44,22 +44,29 @@ the task, use context, and organize work are the model's to manage. It runs at
 Both levels behave identically apart from their prompt and default effort:
 
 - **Effort retuning.** Left/right arrows on a level row cycle the effort
-  through the active model's own levels. The row shows `[effort]` and a
-  `(default)` marker that disappears off-default; the footer gains a
-  "change level" hint on those rows only.
+  through the active model's own levels; the change is sent when you press
+  Enter. The row shows `[effort]` and a `(default)` marker that disappears
+  off-default; the footer gains a "change level" hint on those rows only.
 - **Resolution order.** The effort a level runs at is the picker's arrow
   choice, then the stored override, then the level's default — clamped to the
   levels the active model accepts, so an unsupported effort can never 400 a
   later call.
 - **Stored state.** A pick writes `system_prompt_id`, `vibex_level`, the
   effort override (`vibex_persistent_effort` / `vibex_freehand_effort`, empty
-  string meaning "the default"), and the active model's `thinking`. Switching
-  back to a standard effort removes those keys, revealing the user's own
+  string meaning "the default"), and the active model's `thinking`. A saved
+  pick writes these to `config_vibex.toml` and also pins the effort in the
+  session's overrides layer, so the session keeps running what you picked;
+  a session-only pick writes everything to that overrides layer instead.
+  Switching back to a standard effort removes the level's keys and the
+  per-model `thinking` writes from both layers, revealing the user's own
   config values rather than overwriting them.
 - **Status line.** The title shows the level with the effort it actually runs
   at — `Model[persistent, high]` — and follows the effort if it changes later.
 - **Model picks.** A `/model` pick that also chooses a level applies both: the
   model switches first, then the level's clamped effort lands on the new model.
+- **Picks during a running turn.** A pick committed mid-turn is held until
+  the turn ends; the title keeps showing the running turn's model until then,
+  and the new effort applies from the next turn.
 
 ## Harness2 — the `/h2` commands
 
@@ -67,7 +74,7 @@ The harness is a directory of prompt files under `~/.vibex/harness/`:
 `systemprompt.md`, `tool_guidance.md`, `guardrails.md` (frozen — readable,
 never editable by the loop), `skills/`, and `sub_agents/`. Whole-file
 replacement, a deny-by-default surface, per-file and total size caps, content
-digests, atomic swaps with rollback, and an append-only ledger at
+digests, staged swaps with rollback on failure, and an append-only ledger at
 `~/.vibex/ppc/ledger.jsonl`.
 
 | Command | Effect |
@@ -84,8 +91,9 @@ digests, atomic swaps with rollback, and an append-only ledger at
 
 ### The optimization loop (`/h2 run <task>`)
 
-1. **Propose.** A headless `vibex -p` call asks a proposer model for up to
-   three candidate harnesses — whole-file edit sets, `""` meaning delete.
+1. **Propose.** A headless `vibex -p` call asks a proposer model for candidate
+   harnesses — whole-file edit sets, `""` meaning delete; three by default,
+   one to eight.
 2. **Gate.** Each candidate is validated: frozen files untouched, paths inside
    the surface, size caps. Failures are recorded and the candidate is excluded.
 3. **Probe.** Each surviving candidate runs as a real headless session with the
@@ -99,8 +107,8 @@ digests, atomic swaps with rollback, and an append-only ledger at
 
 Runs write to `~/.vibex/ppc/runs/<run-id>/` with a `stages.json`, per-candidate
 artifacts, and ledger entries. The loop emits `ppc_proposal`, `ppc_probe`, and
-`ppc_decision` telemetry; a telemetry failure degrades to an uninstrumented
-run, never a failed one.
+`ppc_decision` telemetry, and `/h2 adopt` emits `ppc_proposal_adopted`; a
+telemetry failure degrades to an uninstrumented run, never a failed one.
 
 **Adoption is always explicit.** `/h2 adopt <run-id>` swaps the winner into the
 live harness atomically, after backing up the current one to
@@ -132,7 +140,9 @@ Consequences worth knowing:
   as the harness's `systemprompt.md` — so initializing while `persistent` is
   selected seeds the harness with `cli_autonomous`, and the loop then optimizes
   from there.
-- **Probes and judges** run headless with `VIBEX_MODE=1`: a probe's prompt is
+- **Probes and judges** run headless with `VIBEX_MODE=1` and an explicit
+  API-key allowlist built from the configured providers (plus proxy, CA, and
+  locale variables), not the whole parent environment: a probe's prompt is
   its candidate harness; the proposer and judge calls see the live harness as
   their system prompt when one is initialized, with their instructions
   prepended as the user message.
@@ -151,8 +161,9 @@ convinces you. `/h2 reset` returns to the factory at any time.
 | `vibex_level` | The active persistence level (`persistent`, `persistent-freehand`, or empty) |
 | `vibex_persistent_effort` | Effort override for `persistent`; empty means its default (`high`) |
 | `vibex_freehand_effort` | Effort override for `persistent-freehand`; empty means `medium` |
-| `config_vibex.toml` | Vibex-only config overlay above `config.toml`; persistence picks write here unless session-only |
-| `VIBEX_MODE=1` | Marks a vibex process: picker levels, harness override, vibex config layer |
+| `config_vibex.toml` | Vibex-only config overlay above `config.toml`; saved persistence picks write here and also pin the effort in the session's overrides layer, session-only picks write to the overrides layer only |
+| `VIBEX_MODE=1` | Marks a vibex process: picker levels, harness override, vibex config layer. Set unconditionally by the vibex entry points; plain `vibe` clears a leaked value |
+| `VIBEX_ENTRYPOINT=1` | Set by the vibex entry points so the inner launcher can tell a vibex launch from a leaked `VIBEX_MODE` |
 | `VIBE_HOME` | `~/.vibex` for vibex; holds config, harness, saves, ppc runs, logs |
 | `VIBE_HARNESS_DIR` | Mounts a candidate harness for one headless probe |
 | `VIBE_SESSION_LOG_DIR` | Redirects one process's session logs (used by probes) |

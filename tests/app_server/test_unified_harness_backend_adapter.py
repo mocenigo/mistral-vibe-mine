@@ -58319,3 +58319,63 @@ async def test_a_failed_start_leaves_a_waiting_send_waiting_for_the_pace(
     wake.set()
     await asyncio.wait_for(waiter, timeout=1)
     await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_saved_vibex_pick_pins_the_session_overrides_layer(
+    monkeypatch: pytest.MonkeyPatch, process_services: ProcessServices, tmp_path: Path
+) -> None:
+    """*Prepare*: A live adapter in vibex mode; a session-only pick has left
+    an effort in the overrides layer, which sits above the Vibex layer.
+    *Do*: Pick the same level saved, at a different effort.
+    *Assert*: The saved pick wins in the merged config and in the answered
+    runtime — a saved pick pins the session like a standard pick does,
+    instead of being shadowed by the stale overrides entry.
+    """
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from vibe.app_server._runtime import HarnessProcess
+    from vibe.app_server._unified_harness_backend_adapter import (
+        UnifiedHarnessBackendAdapter,
+        UnifiedSessionSettings,
+    )
+    from vibe.app_server.protocol import ModelConfigWriteParams
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    process = HarnessProcess(services=process_services)
+    context = await process.build_unified_session_context(
+        SessionOptions(cwd=str(tmp_path))
+    )
+    session = _RecordingSession()
+    adapter = UnifiedHarnessBackendAdapter(
+        cast(Any, session),
+        context,
+        context.derive(UnifiedSessionSettings()),
+        runtime_host=LOCAL_RUNTIME,
+        session_hosts=NO_SESSION_HOSTS,
+    )
+
+    await adapter.write_model_config(
+        ModelConfigWriteParams(
+            session_id=_RecordingSession.session_id,
+            reasoning_effort="persistent",
+            vibex_level_effort="max",
+            session_only=True,
+        )
+    )
+    assert context.config_orchestrator.config.get_active_model().thinking == "max"
+
+    result = await adapter.write_model_config(
+        ModelConfigWriteParams(
+            session_id=_RecordingSession.session_id,
+            reasoning_effort="persistent",
+            vibex_level_effort="high",
+        )
+    )
+    assert result.response.failures == []
+    config = context.config_orchestrator.config
+    assert config.get_active_model().thinking == "high"
+    runtime = result.response.runtime
+    rd = runtime if isinstance(runtime, dict) else runtime.model_dump(mode="json")
+    active = (rd.get("config") or {}).get("activeModel") or {}
+    assert active.get("thinking") == "persistent, high"

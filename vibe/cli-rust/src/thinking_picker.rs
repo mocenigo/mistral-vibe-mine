@@ -151,6 +151,18 @@ pub fn apply_event(app: &mut App, event: Event) {
             // The pickers offer what the next turn runs; the border and gauges keep the running turn's model.
             crate::model_picker::apply_runtime(app, &runtime);
             apply_runtime(app, &runtime);
+            // The write has already landed on disk, so record it in the
+            // startup cache as well: without this the next session paints
+            // the previous title until its first runtime push corrects it.
+            // The border itself still keeps the running turn's model.
+            let version = app.session.startup_config.server_version.clone();
+            if let Some(config) =
+                crate::utils::startup_cache::StartupConfig::from_runtime(&version, &runtime)
+            {
+                if let Err(err) = config.update_cache() {
+                    tracing::warn!(%err, "failed to update startup config cache");
+                }
+            }
             // Fixed on the loading row, not a transcript row the streamed reply moves.
             let notice = Notice::new(Severity::Information, PARKED_MESSAGE, None);
             app.overlays.next_turn = Some(notice);
