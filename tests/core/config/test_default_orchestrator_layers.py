@@ -871,3 +871,41 @@ class TestHeadlessKeepProcessesIgnoresProjectAndAgentConfigs:
         assert any(
             f"sets {key}" in warning for warning in orch.config.validation_warnings
         )
+
+
+class TestVibexOverlay:
+    @pytest.mark.asyncio
+    async def test_overlay_applies_with_a_supplied_user_config(
+        self, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The overlay is gated on the user source being enabled, not on the
+        user layer's type: a host-supplied user config still gets
+        config_vibex.toml above it.
+        """
+        from vibe.core.config.harness_files import HarnessFilesManager
+        from vibe.core.config.layers.vibex import VibexConfigLayer
+
+        monkeypatch.setenv("VIBEX_MODE", "1")
+        (config_dir / "config_vibex.toml").write_text('theme = "vibex-theme"\n')
+
+        manager = HarnessFilesManager(
+            sources=("user",), user_config={"theme": "supplied-theme"}
+        )
+        orch = await build_default_orchestrator(harness_files=manager)
+
+        assert any(isinstance(layer, VibexConfigLayer) for layer in orch.layers)
+        assert orch.config.theme == "vibex-theme"
+
+    @pytest.mark.asyncio
+    async def test_no_overlay_without_vibex_mode(
+        self, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Plain vibe never sees the overlay, even when the file exists."""
+        from vibe.core.config.layers.vibex import VibexConfigLayer
+
+        monkeypatch.delenv("VIBEX_MODE", raising=False)
+        (config_dir / "config_vibex.toml").write_text('theme = "vibex-theme"\n')
+
+        orch = await build_default_orchestrator()
+
+        assert not any(isinstance(layer, VibexConfigLayer) for layer in orch.layers)

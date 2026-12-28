@@ -69,10 +69,10 @@ impl FallbackReason {
                 format!("the shared app server exited with code {code}")
             }
             Self::ServerExited(None) => "the shared app server exited".into(),
-            Self::NotResponding => {
-                "the shared app server did not answer; run `vibe stop --force` if it is stuck"
-                    .into()
-            }
+            Self::NotResponding => format!(
+                "the shared app server did not answer; run `{} stop --force` if it is stuck",
+                crate::utils::vibex::bin_name()
+            ),
             Self::HelloRefused(error) if error == OVERLOADED => {
                 "the shared app server had too many CLIs to check at once".into()
             }

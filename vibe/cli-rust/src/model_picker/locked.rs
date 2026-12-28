@@ -11,8 +11,13 @@ use crate::telemetry::{self, bmap, event};
 /// Heading of the locked models, listed after the usable ones.
 pub const UPGRADE_TO_USE_LABEL: &str = "Upgrade to use";
 /// The line under the list when the user has the plan, but not on this API key.
-pub const SWITCH_KEY_NOTE: &str =
-    "You have Vibe Pro, but this API key does not use it. Run `vibe --setup` to use it.";
+/// A function, not a const: the command it names depends on the binary.
+pub fn switch_key_note() -> String {
+    format!(
+        "You have Vibe Pro, but this API key does not use it. Run `{} --setup` to use it.",
+        crate::utils::vibex::bin_name()
+    )
+}
 /// The line under the list once Enter opened the upgrade link.
 pub const OPENING_NOTE: &str =
     "Opening the Vibe Pro plans in your browser. If your browser did not open, press c to copy the link.";
@@ -81,7 +86,7 @@ pub fn copy_link(app: &mut App) {
 /// The line under the list for the highlighted locked row, if any.
 pub fn note(app: &App) -> Option<String> {
     match highlighted(app)? {
-        (_, Some(Offer::SwitchKey)) => Some(SWITCH_KEY_NOTE.to_owned()),
+        (_, Some(Offer::SwitchKey)) => Some(switch_key_note()),
         (alias, Some(Offer::Upgrade(_))) => (app.model_picker.opened_upgrade.as_deref()
             == Some(&alias))
         .then(|| OPENING_NOTE.to_owned()),

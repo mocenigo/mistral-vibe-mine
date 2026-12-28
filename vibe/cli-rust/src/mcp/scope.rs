@@ -4,7 +4,14 @@ use crate::server::{MCPSourceKind, MCPSourceStatus, MCPSourceSummary, MCPState};
 
 use super::rows::Row;
 
-pub const SHARED_ONLY_WARNING: &str = "Your API key only gives access to shared connectors: your private connectors are hidden, and connectors that need your login are blocked. To use them, run `vibe --setup` and create a new API key from the link it shows.";
+/// The warning shown when an API key only gives access to shared connectors.
+/// A function, not a const: the command it names depends on the binary.
+pub fn shared_only_warning() -> String {
+    format!(
+        "Your API key only gives access to shared connectors: your private connectors are hidden, and connectors that need your login are blocked. To use them, run `{} --setup` and create a new API key from the link it shows.",
+        crate::utils::vibex::bin_name()
+    )
+}
 pub const BLOCKED_STATUS: &str = "needs a personal API key";
 
 /// Connecting would create a personal connection that a `shared_only` key can't use.

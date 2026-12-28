@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 
 use crate::mcp::rows::{Row, SourceRow, ToolRow, MANAGE_CONNECTORS_LABEL};
-use crate::mcp::scope::SHARED_ONLY_WARNING;
+use crate::mcp::scope::shared_only_warning;
 use crate::ui::visual_lines::{columns, option_lines, text, wrap, Sc, VisualLine};
 use crate::ui::{list_cursor, theme};
 
@@ -45,7 +45,7 @@ fn styled(row: &Row, highlighted: bool, width: usize, name_column: usize) -> Vec
             base.add_modifier(Modifier::UNDERLINED),
         ),
         Row::PrivateConnectorsHidden => text(
-            SHARED_ONLY_WARNING,
+            &shared_only_warning(),
             list_cursor::accent(base, theme::error()).add_modifier(Modifier::BOLD),
         ),
     }

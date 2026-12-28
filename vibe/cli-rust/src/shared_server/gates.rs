@@ -6,8 +6,12 @@ use crate::terminal_detect::EnvSource;
 pub const BUILD_ENV: &str = "VIBE_APP_SERVER_BUILD";
 
 /// Overrides that keep a private server even when the launcher was bypassed.
-const OVERRIDES: [&str; 3] = [
+/// Mirrors the Python launcher's `_MANUAL_OVERRIDES`: a manually set
+/// `VIBE_APP_SERVER_BIN` (with its build pair) must also pin a private
+/// server, or the fallback could spawn a custom binary against a shared one.
+const OVERRIDES: [&str; 4] = [
     "VIBE_APP_SERVER_CMD",
+    "VIBE_APP_SERVER_BIN",
     "VIBE_REPLAY_BIN",
     "VIBE_REPLAY_FIXTURE",
 ];

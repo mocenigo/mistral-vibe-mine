@@ -17,7 +17,13 @@ use crate::setup::auth::oidc_tenants::{
 };
 use crate::setup::auth::tenant_picker::{PickerOutcome, TenantPicker};
 
-pub const OIDC_REQUIRED_MESSAGE: &str = "/org requires signing in with your Mistral account. Run `vibe --setup` to switch from an API key.";
+/// A function, not a const: the command it names depends on the binary.
+pub fn oidc_required_message() -> String {
+    format!(
+        "/org requires signing in with your Mistral account. Run `{} --setup` to switch from an API key.",
+        crate::utils::vibex::bin_name()
+    )
+}
 pub const SWITCH_IN_PROGRESS_MESSAGE: &str = "Organization switch already in progress.";
 pub const LOADING_LABEL: &str = "Loading organizations…";
 pub const EMPTY_LABEL: &str = "No accessible organizations found";
@@ -69,7 +75,7 @@ pub enum Event {
 /// Open `/org`, or print a status message when on API-key auth or a switch is in flight.
 pub fn open(app: &mut App, client: &Arc<Client>) {
     if !crate::credentials::oidc::uses_oidc_for_client(Some(client.as_ref())) {
-        crate::commands::simple::add_text(app, OIDC_REQUIRED_MESSAGE);
+        crate::commands::simple::add_text(app, &oidc_required_message());
         return;
     }
     if app.org_picker.switching_generation.is_some() {

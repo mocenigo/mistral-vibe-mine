@@ -458,3 +458,31 @@ def test_a_line_off_the_read_allowlist_is_judged_as_main_judges_it(
     )
 
     assert (_guarded(command) is not None) is held_on_main
+
+
+def test_session_log_dir_is_deterministic_in_vibex_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Vibex shares ~/.vibe/logs/session whether or not it exists yet: an
+    is_dir() check would flip the store the first time plain vibe created
+    the directory, splitting sessions across two stores.
+    """
+    from vibe.core.paths import _vibe_home
+
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    monkeypatch.delenv("VIBE_SESSION_LOG_DIR", raising=False)
+
+    canonical = fake_home / ".vibe" / "logs" / "session"
+    assert not canonical.exists()
+    assert _vibe_home._session_log_dir() == canonical
+
+    # Once the directory exists, the answer is the same — no flip.
+    canonical.mkdir(parents=True)
+    assert _vibe_home._session_log_dir() == canonical
+
+    # The explicit override still wins over everything.
+    elsewhere = tmp_path / "elsewhere"
+    monkeypatch.setenv("VIBE_SESSION_LOG_DIR", str(elsewhere))
+    assert _vibe_home._session_log_dir() == elsewhere

@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 use vibe_rs::app::App;
 use vibe_rs::hints::{self, action, key};
-use vibe_rs::org_picker::{self, Event, OIDC_REQUIRED_MESSAGE};
+use vibe_rs::org_picker::{self, Event, oidc_required_message};
 use vibe_rs::post_ready::AccountReads;
 use vibe_rs::server::CliAuthMechanism;
 use vibe_rs::setup::auth::oidc_tenants::{OidcListTenants, OidcTenantOption, OidcTenantRef};
@@ -91,7 +91,7 @@ fn open_on_api_key_prints_status_message_without_opening_picker() {
     assert!(!app.org_picker.open);
     let screen = rendered_text(&mut app);
     assert!(screen.contains("/org requires signing in") && screen.contains("vibe --setup"));
-    assert!(!OIDC_REQUIRED_MESSAGE.is_empty());
+    assert!(!oidc_required_message().is_empty());
 }
 
 #[test]

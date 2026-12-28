@@ -88,14 +88,15 @@ pub fn not_answering(entry: &SharedServerEntry, failure: &HelloFailure) -> Strin
 /// What `vibe status` says of a server that does not answer, and whether `vibe stop --force`
 /// can end it: it signals no process of another user.
 pub fn unanswered_status(entry: &SharedServerEntry, failure: &HelloFailure) -> String {
+    let bin = crate::utils::vibex::bin_name();
     let hint = match failure {
         HelloFailure::OtherUser(_) => {
-            "It runs as another user: `vibe stop` does not end it.".into()
+            format!("It runs as another user: `{bin} stop` does not end it.")
         }
         HelloFailure::NotOurServer(_) => {
-            "It is not this user's server: `vibe stop` does not end it.".into()
+            format!("It is not this user's server: `{bin} stop` does not end it.")
         }
-        _ => "Run `vibe stop --force` to end it.".to_owned(),
+        _ => format!("Run `{bin} stop --force` to end it."),
     };
     format!("{} {hint}", not_answering(entry, failure))
 }
@@ -110,8 +111,14 @@ pub fn status_failure_line(entry: &SharedServerEntry, failure: &HelloFailure) ->
     unanswered_status(entry, failure)
 }
 
-/// How to end a server's process.
-pub const FORCE_HINT: &str = "`vibe stop --force` ends its process.";
+/// How to end a server's process. A function, not a const: the command it
+/// names depends on the binary.
+pub fn force_hint() -> String {
+    format!(
+        "`{} stop --force` ends its process.",
+        crate::utils::vibex::bin_name()
+    )
+}
 
 /// Whether `failure` means the server's socket is gone or closed while its lock is held: a
 /// server starting, or draining after it stopped taking connections (on Windows, a pipe whose

@@ -75,7 +75,7 @@ pub async fn run(launch: Launch) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("vibe logout: {error:#}");
+            eprintln!("{} logout: {error:#}", crate::utils::vibex::bin_name());
             ExitCode::from(1)
         }
     }

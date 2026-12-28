@@ -8,8 +8,8 @@ use super::endpoint::ask_registered;
 use super::hello::{HelloAnswer, HelloFailure, HelloRequest, Intent, SharedSession};
 use super::registry::{lock_state, shared_servers, LockState, SharedServerEntry};
 use super::report::{
-    check_failed, endpoint_closed, not_answering, not_taking_connections, refusal, resume_line,
-    server_name, session_line, too_busy, unreadable_line, FORCE_HINT,
+    check_failed, endpoint_closed, force_hint, not_answering, not_taking_connections, refusal,
+    resume_line, server_name, session_line, too_busy, unreadable_line,
 };
 use super::status::Scope;
 use super::terminate::{terminate, wait_until_free};
@@ -142,7 +142,7 @@ async fn stop_one(
         writeln!(out, "{name} accepted the stop but has not exited.")?;
         terminate(entry, timings, out).await?
     } else {
-        writeln!(out, "{name} is still stopping. {FORCE_HINT}")?;
+        writeln!(out, "{name} is still stopping. {}", force_hint())?;
         false
     };
     // It answered that it stops them: they are resumable once it is done.
@@ -199,7 +199,7 @@ async fn ask_or_end(
         return Ok(Asked::Ended(false));
     }
     if !options.force {
-        writeln!(out, "{FORCE_HINT}")?;
+        writeln!(out, "{}", force_hint())?;
         return Ok(Asked::Ended(false));
     }
     Ok(Asked::Ended(terminate(entry, timings, out).await?))

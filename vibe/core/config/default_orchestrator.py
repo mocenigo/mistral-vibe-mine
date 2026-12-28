@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Mapping
+import os
 from typing import Any
 
 from vibe.core.config._external_monitoring import (
@@ -70,11 +70,13 @@ async def build_default_orchestrator(
     # VIBEX_MODE=1 is set by the vibex launcher AND the user source is enabled.
     # Original vibe never sees it. The vibex layer is NOT the default write
     # target — _write_vibex_level explicitly targets it via target_layer.
+    # Gated on the user source being enabled, not on the user layer's type:
+    # a host-supplied user config (SuppliedUserConfigLayer) still gets the
+    # overlay — the layer reads its own file, independent of how the user
+    # config is supplied.
     vibex_layer = (
         VibexConfigLayer(path=manager.user_vibex_config_file)
-        if os.environ.get("VIBEX_MODE") == "1"
-        and "user" in manager.sources
-        and isinstance(user_layer, UserConfigLayer)
+        if os.environ.get("VIBEX_MODE") == "1" and "user" in manager.sources
         else None
     )
     project_layer = project_config_layer(manager)

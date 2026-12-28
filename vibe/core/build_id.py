@@ -76,7 +76,9 @@ def release_record(package_root: Path, version: str) -> Path | None:
     # Match ``<distribution>-<version>.dist-info`` for any distribution name.
     suffix = f"-{version}.dist-info"
     try:
-        for entry in parent.iterdir():
+        # Sorted: when several dist-infos match (a fork installed beside the
+        # original), the pick must not depend on the filesystem's order.
+        for entry in sorted(parent.iterdir()):
             if entry.is_dir() and entry.name.endswith(suffix):
                 record = entry / "RECORD"
                 if record.is_file():

@@ -38,9 +38,11 @@ def _session_log_dir() -> Path:
     if override:
         return Path(override)
     if os.environ.get("VIBEX_MODE") == "1":
-        canonical = Path.home() / ".vibe" / "logs" / "session"
-        if canonical.is_dir():
-            return canonical
+        # Deterministic: the shared store is ~/.vibe/logs/session whether or
+        # not it exists yet. An is_dir() check would flip the store the first
+        # time plain vibe created the directory, splitting vibex sessions
+        # across two stores depending on which app ran first.
+        return Path.home() / ".vibe" / "logs" / "session"
     return VIBE_HOME.path / "logs" / "session"
 
 

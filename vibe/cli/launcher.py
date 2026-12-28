@@ -20,11 +20,12 @@ def _app_server_script_for(invocation: str) -> str:
     """Pick the app-server binary name matching the invocation.
 
     vibex uses vibex-app-server so process listings clearly distinguish
-    vibex servers from original vibe servers.
+    vibex servers from original vibe servers. Exact match, like the mode
+    detection in ``main``: a substring match would rename the server for
+    any invocation merely containing "vibex".
     """
-    base = Path(_APP_SERVER_SCRIPT).stem
     suffix = Path(_APP_SERVER_SCRIPT).suffix
-    if "vibex" in invocation:
+    if invocation in {"vibex", "vibex.exe", "vibex-acp", "vibex-acp.exe"}:
         return f"vibex-app-server{suffix}"
     return _APP_SERVER_SCRIPT
 
@@ -75,8 +76,14 @@ def main() -> None:
     # and unrelated scripts don't accidentally trigger vibex mode.
     invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
     extra_env: dict[str, str] = {}
-    if invocation in ("vibex", "vibex-acp", "vibex.exe", "vibex-acp.exe"):
+    if invocation in {"vibex", "vibex-acp", "vibex.exe", "vibex-acp.exe"}:
         extra_env["VIBEX_MODE"] = "1"
+    elif not os.environ.get("VIBEX_ENTRYPOINT"):
+        # A leaked VIBEX_MODE must not turn a plain vibe invocation into
+        # vibex: the mode is set by the vibex entry points, which mark
+        # themselves with VIBEX_ENTRYPOINT, not inherited from the parent
+        # environment.
+        os.environ.pop("VIBEX_MODE", None)
     exec_rust_cli(sys.argv[1:], extra_env=extra_env)
 
 

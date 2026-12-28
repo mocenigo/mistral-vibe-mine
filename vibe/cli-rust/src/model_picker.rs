@@ -24,7 +24,7 @@ mod rows;
 mod snapshot;
 pub use catalog_check::CHECKING_LABEL;
 pub use locked::{copy_link as copy_upgrade_link, UPGRADE_TO_USE_LABEL};
-pub use locked::{highlighted as highlighted_locked, note, Offer, OPENING_NOTE, SWITCH_KEY_NOTE};
+pub use locked::{highlighted as highlighted_locked, note, switch_key_note, Offer, OPENING_NOTE};
 pub use rows::rows;
 pub use snapshot::{apply_runtime, list_changed};
 
