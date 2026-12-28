@@ -15,7 +15,8 @@ Design principles (from pi-harness2):
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
@@ -25,11 +26,15 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import tempfile
 import threading
 import time
 from typing import Any
 import uuid
+
+from vibe.utils.file_lock import exclusive_file_lock
+from vibe.utils.platform import is_windows
 
 # ─── Paths ────────────────────────────────────────────────────────────────
 
@@ -77,10 +82,15 @@ def backup_dir(vibe_home: Path, tag: str) -> Path:
     return vibe_home / f"harness.bak-{tag}-{ts}"
 
 
-# Backup+swap pairs serialize on this lock: two concurrent mutations could
-# otherwise interleave their backups and swaps, and each roll back over the
-# other's work. Held by load, reset and adopt around backup + swap.
+# Threads serialize here; harness_mutation_lock adds the cross-process file lock.
 HARNESS_MUTATION_LOCK = threading.Lock()
+
+
+@contextmanager
+def harness_mutation_lock(vibe_home: Path) -> Iterator[None]:
+    """Serialize a harness mutation across threads and app-server processes."""
+    with HARNESS_MUTATION_LOCK, exclusive_file_lock(harness_dir(vibe_home)):
+        yield
 
 
 # ─── Harness file surface (deny-by-default allowlist) ────────────────────
@@ -217,51 +227,52 @@ def h2_init(vibe_home: Path, source_prompts: dict[str, str]) -> H2Result:
 
     Creates:
     - VIBE_HOME/harness/ with initial files
-    - VIBE_HOME/saves/_factory/ with read-only defaults
+    - VIBE_HOME/saves/_factory/ with read-only defaults, only when absent
     - VIBE_HOME/ppc/ directory structure
     """
-    hd = harness_dir(vibe_home)
-    fd = factory_dir(vibe_home)
+    with harness_mutation_lock(vibe_home):
+        hd = harness_dir(vibe_home)
+        fd = factory_dir(vibe_home)
 
-    if hd.exists() and any(hd.iterdir()):
+        if hd.exists() and any(hd.iterdir()):
+            return H2Result(
+                ok=False,
+                message="Harness already initialized. Use /h2 reset to restore factory defaults.",
+            )
+
+        write_factory = not fd.exists() or not any(fd.iterdir())
+        hd.mkdir(parents=True, exist_ok=True)
+        fd.mkdir(parents=True, exist_ok=True)
+        runs_dir(vibe_home).mkdir(parents=True, exist_ok=True)
+        library_dir(vibe_home).mkdir(parents=True, exist_ok=True)
+
+        # A file over the size cap is skipped: written, it would make the
+        # factory impossible to re-load (every swap validates the same cap).
+        skipped: list[str] = []
+        bases = (hd, fd) if write_factory else (hd,)
+        for relpath, content in source_prompts.items():
+            err = validate_harness_path(relpath)
+            if err or len(content.encode("utf-8")) > MAX_FILE_SIZE:
+                if err is None:
+                    skipped.append(relpath)
+                continue  # Skip invalid or oversized paths during init
+            for base in bases:
+                dest = base / relpath
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+
+        _ledger_append(vibe_home, {"op": "init", "files": list(source_prompts.keys())})
+
+        snap = HarnessSnapshot.from_dir(hd)
+        note = f" (skipped as oversized: {', '.join(skipped)})" if skipped else ""
         return H2Result(
-            ok=False,
-            message="Harness already initialized. Use /h2 reset to restore factory defaults.",
+            ok=True,
+            message=(
+                f"Initialized harness with {len(snap.files)} files "
+                f"(digest: {snap.digest}){note}"
+            ),
+            data={"digest": snap.digest, "files": list(snap.files.keys())},
         )
-
-    # Create directory structure
-    hd.mkdir(parents=True, exist_ok=True)
-    fd.mkdir(parents=True, exist_ok=True)
-    runs_dir(vibe_home).mkdir(parents=True, exist_ok=True)
-    library_dir(vibe_home).mkdir(parents=True, exist_ok=True)
-
-    # Write initial files to both live and factory. A file over the size cap
-    # is skipped: written, it would make the factory impossible to re-load
-    # (every swap validates against the same cap).
-    skipped: list[str] = []
-    for relpath, content in source_prompts.items():
-        err = validate_harness_path(relpath)
-        if err or len(content.encode("utf-8")) > MAX_FILE_SIZE:
-            if err is None:
-                skipped.append(relpath)
-            continue  # Skip invalid or oversized paths during init
-        for base in (hd, fd):
-            dest = base / relpath
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(content, encoding="utf-8")
-
-    _ledger_append(vibe_home, {"op": "init", "files": list(source_prompts.keys())})
-
-    snap = HarnessSnapshot.from_dir(hd)
-    note = f" (skipped as oversized: {', '.join(skipped)})" if skipped else ""
-    return H2Result(
-        ok=True,
-        message=(
-            f"Initialized harness with {len(snap.files)} files "
-            f"(digest: {snap.digest}){note}"
-        ),
-        data={"digest": snap.digest, "files": list(snap.files.keys())},
-    )
 
 
 def h2_status(vibe_home: Path) -> H2Result:
@@ -305,25 +316,26 @@ def h2_save(vibe_home: Path, name: str) -> H2Result:
     if not name or name.startswith("_") or "/" in name or ".." in name:
         return H2Result(ok=False, message=f"Invalid save name: {name!r}")
 
-    hd = harness_dir(vibe_home)
-    if not hd.exists():
-        return H2Result(ok=False, message="Harness not initialized.")
+    with harness_mutation_lock(vibe_home):
+        hd = harness_dir(vibe_home)
+        if not hd.exists():
+            return H2Result(ok=False, message="Harness not initialized.")
 
-    dest = saves_dir(vibe_home) / name
-    if dest.exists():
-        return H2Result(ok=False, message=f"Save {name!r} already exists.")
+        dest = saves_dir(vibe_home) / name
+        if dest.exists():
+            return H2Result(ok=False, message=f"Save {name!r} already exists.")
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(hd, dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(hd, dest)
 
-    snap = HarnessSnapshot.from_dir(dest)
-    _ledger_append(vibe_home, {"op": "save", "name": name, "digest": snap.digest})
+        snap = HarnessSnapshot.from_dir(dest)
+        _ledger_append(vibe_home, {"op": "save", "name": name, "digest": snap.digest})
 
-    return H2Result(
-        ok=True,
-        message=f"Saved harness as {name!r} (digest: {snap.digest})",
-        data={"name": name, "digest": snap.digest},
-    )
+        return H2Result(
+            ok=True,
+            message=f"Saved harness as {name!r} (digest: {snap.digest})",
+            data={"name": name, "digest": snap.digest},
+        )
 
 
 # ─── Resolvers ────────────────────────────────────────────────────────────
@@ -357,6 +369,10 @@ def validate_run_id(run_id: str) -> str | None:
     return None
 
 
+class AmbiguousSnapshotError(ValueError):
+    """A digest prefix names more than one save or backup."""
+
+
 def _resolve_snapshot(vibe_home: Path, ref: str) -> Path | None:
     """Resolve a save or backup by name, backup name, or digest prefix."""
     if validate_ref(ref):
@@ -385,6 +401,11 @@ def _resolve_snapshot(vibe_home: Path, ref: str) -> Path | None:
             for d in sorted(candidates)
             if HarnessSnapshot.from_dir(d).digest.startswith(ref)
         ]
+        if len(matches) > 1:
+            names = ", ".join(d.name for d in matches)
+            raise AmbiguousSnapshotError(
+                f"Reference {ref!r} is ambiguous; matches: {names}"
+            )
         if matches:
             return matches[0]
     return None
@@ -392,7 +413,10 @@ def _resolve_snapshot(vibe_home: Path, ref: str) -> Path | None:
 
 def h2_load(vibe_home: Path, ref: str) -> H2Result:
     """Load a save or backup (by name or digest) into the live harness. Backs up current first."""
-    src = _resolve_snapshot(vibe_home, ref)
+    try:
+        src = _resolve_snapshot(vibe_home, ref)
+    except AmbiguousSnapshotError as exc:
+        return H2Result(ok=False, message=str(exc))
     if src is None:
         return H2Result(
             ok=False,
@@ -402,7 +426,7 @@ def h2_load(vibe_home: Path, ref: str) -> H2Result:
 
     hd = harness_dir(vibe_home)
 
-    with HARNESS_MUTATION_LOCK:
+    with harness_mutation_lock(vibe_home):
         # Back up the current live harness before the swap.
         backup = backup_dir(vibe_home, "manual")
         if hd.exists():
@@ -417,7 +441,10 @@ def h2_reset(vibe_home: Path, backup_id: str | None = None) -> H2Result:
     hd = harness_dir(vibe_home)
 
     if backup_id:
-        src = _resolve_snapshot(vibe_home, backup_id)
+        try:
+            src = _resolve_snapshot(vibe_home, backup_id)
+        except AmbiguousSnapshotError as exc:
+            return H2Result(ok=False, message=str(exc))
         if src is None:
             return H2Result(
                 ok=False,
@@ -430,7 +457,7 @@ def h2_reset(vibe_home: Path, backup_id: str | None = None) -> H2Result:
                 ok=False, message="Factory defaults not found. Run /h2 init first."
             )
 
-    with HARNESS_MUTATION_LOCK:
+    with harness_mutation_lock(vibe_home):
         # Back up the current live harness before the reset.
         backup = backup_dir(vibe_home, "pre-reset")
         if hd.exists():
@@ -480,10 +507,10 @@ def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
     """Atomically replace dest with src contents. Rollback on failure.
 
     The two renames are not crash-atomic as a pair: a crash between them
-    leaves dest missing and the previous content in the ``.old-*``
+    leaves dest missing and the previous content in a ``harness.bak-*``
     directory, which ``/h2 list`` shows among backups for manual recovery.
     Concurrent swaps are kept apart by the unique staging names and by
-    ``HARNESS_MUTATION_LOCK`` at the call sites.
+    ``harness_mutation_lock`` at the call sites.
     """
     # The tag reaches the filesystem as part of the staging directory's name:
     # keep it to safe characters whatever the caller passed.
@@ -491,7 +518,7 @@ def _atomic_swap(vibe_home: Path, src: Path, dest: Path, tag: str) -> H2Result:
     unique = uuid.uuid4().hex[:8]
     # Stage: copy src to a sibling temp directory
     stage = dest.parent / f".{dest.name}.staging-{safe_tag}-{unique}"
-    old = dest.parent / f".{dest.name}.old-{safe_tag}-{unique}"
+    old = dest.parent / f"{dest.name}.bak-{safe_tag}-{unique}"
     swapped = False
     try:
         if stage.exists():
@@ -816,15 +843,40 @@ def _headless_env(
 
 
 def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
-    """Kill the whole process group, not just the direct child.
+    """Kill the whole process tree, not just the direct child.
 
     The headless run spawns children of its own; signalling only the direct
     child leaves them running after the probe is gone.
     """
+    if is_windows():
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
-        proc.kill()
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+
+
+def _headless_spawn_options() -> dict[str, Any]:
+    if is_windows():
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    return {"start_new_session": True}
 
 
 async def _run_headless(
@@ -841,7 +893,7 @@ async def _run_headless(
         env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
+        **_headless_spawn_options(),
     )
     try:
         stdout, stderr = await asyncio.wait_for(
@@ -881,37 +933,40 @@ async def run_probe(
 ) -> ProbeResult:
     """Run a single probe: stage harness, spawn headless vibe, collect trajectory.
 
-    The probe is a ``vibe -p <task> --output json`` run in a temp workspace
-    with the candidate harness mounted via ``VIBE_HARNESS_DIR``. Cost comes
-    from the run's ``export.json``; the probe's sessions stay inside the run
-    directory, out of the shared session store.
+    The probe is a headless ``vibe`` run in a temp workspace with the
+    candidate harness mounted via ``VIBE_HARNESS_DIR``. Cost comes
+    from the run's ``export.json``. Artifacts and sessions stay under
+    ``run_dir/artifacts/<candidate_id>``, outside the candidate snapshot, so
+    winner selection and adopt see only harness files.
     """
     start = time.monotonic()
     ws = Path(tempfile.mkdtemp(prefix=f"h2-probe-{candidate_id}-"))
-    cand_dir = run_dir / candidate_id
-    export_dir = cand_dir / "export"
-    raw_path = cand_dir / "output.json"
-    trajectory_path = cand_dir / "trajectory.txt"
+    artifact_dir = run_dir / "artifacts" / candidate_id
+    export_dir = artifact_dir / "export"
+    raw_path = artifact_dir / "output.json"
+    trajectory_path = artifact_dir / "trajectory.txt"
 
     try:
         # Stage the candidate harness
         stage_harness_workspace(candidate_files, ws)
-        cand_dir.mkdir(parents=True, exist_ok=True)
+        artifact_dir.mkdir(parents=True, exist_ok=True)
 
         # Build environment: point vibe at the candidate harness, and keep
         # the probe's sessions beside its artifacts, not in the shared store.
         env = _headless_env(
             vibe_home=vibe_home,
             harness_dir=ws / "harness",
-            session_log_dir=cand_dir / "sessions",
+            session_log_dir=artifact_dir / "sessions",
             api_key_env_vars=api_key_env_vars,
         )
 
-        # Spawn headless vibe
+        # Spawn headless vibe. A prompt file avoids per-argument size caps.
+        task_path = ws / "task.md"
+        task_path.write_text(task, encoding="utf-8")
         cmd = [
             vibe_bin,
-            "-p",
-            task,
+            "--prompt-file",
+            str(task_path),
             "--output",
             "json",
             "--output-dir",
@@ -970,7 +1025,7 @@ async def run_probe(
         shutil.rmtree(ws, ignore_errors=True)
 
 
-# ─── Headless LLM Calls (proposer + judge via vibe -p) ─────────────────
+# ─── Headless LLM Calls (proposer + judge) ───────────────────────────────
 
 
 async def call_headless_llm(
@@ -998,15 +1053,17 @@ async def call_headless_llm(
             api_key_env_vars=api_key_env_vars,
         )
 
-        # Build the full prompt
+        # Build the full prompt. A file avoids per-argument size caps.
         full_prompt = prompt
         if system_prompt:
             full_prompt = f"{system_prompt}\n\n{prompt}"
+        prompt_path = ws / "prompt.md"
+        prompt_path.write_text(full_prompt, encoding="utf-8")
 
         cmd = [
             vibe_bin,
-            "-p",
-            full_prompt,
+            "--prompt-file",
+            str(prompt_path),
             "--output",
             "text",
             "--max-price",

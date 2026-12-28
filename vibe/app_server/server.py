@@ -82,6 +82,33 @@ from vibe.app_server._execution import (
     cancel_tasks,
     raise_if_cancelled,
 )
+from vibe.app_server._h2 import (
+    JUDGE_SYSTEM_PROMPT,
+    PROPOSER_SYSTEM_PROMPT,
+    H2Result,
+    HarnessSnapshot,
+    _atomic_swap,
+    _ledger_append,
+    backup_dir,
+    build_judge_prompt,
+    build_proposer_prompt,
+    call_headless_llm,
+    h2_init,
+    h2_list,
+    h2_load,
+    h2_reset,
+    h2_save,
+    h2_status,
+    harness_dir,
+    harness_mutation_lock,
+    parse_judge_response,
+    parse_proposer_response,
+    read_ledger,
+    run_probe,
+    runs_dir,
+    validate_harness_files,
+    validate_run_id,
+)
 from vibe.app_server._harness_errors import harness_code
 from vibe.app_server._host import HostRequestHandler
 from vibe.app_server._identity import IdentityGateway
@@ -337,6 +364,24 @@ from vibe.app_server.protocol import (
     EmptyResponse,
     EventNotificationParams,
     EventsReadParams,
+    H2AdoptParams,
+    H2AdoptResponse,
+    H2InitParams,
+    H2InitResponse,
+    H2ListParams,
+    H2ListResponse,
+    H2LoadParams,
+    H2LoadResponse,
+    H2ReportParams,
+    H2ReportResponse,
+    H2ResetParams,
+    H2ResetResponse,
+    H2RunParams,
+    H2RunResponse,
+    H2SaveParams,
+    H2SaveResponse,
+    H2StatusParams,
+    H2StatusResponse,
     ImportDiscoveryParams,
     ImportJobReadParams,
     ImportJobStartParams,
@@ -3583,37 +3628,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         """
         import inspect
 
-        from vibe.app_server._h2 import (
-            H2Result,
-            h2_init,
-            h2_list,
-            h2_load,
-            h2_reset,
-            h2_save,
-            h2_status,
-        )
-        from vibe.app_server.protocol import (
-            H2AdoptParams,
-            H2AdoptResponse,
-            H2InitParams,
-            H2InitResponse,
-            H2ListParams,
-            H2ListResponse,
-            H2LoadParams,
-            H2LoadResponse,
-            H2ReportParams,
-            H2ReportResponse,
-            H2ResetParams,
-            H2ResetResponse,
-            H2RunParams,
-            H2RunResponse,
-            H2SaveParams,
-            H2SaveResponse,
-            H2StatusParams,
-            H2StatusResponse,
-        )
-        from vibe.core.paths import VIBE_HOME
-
         vibe_home = VIBE_HOME.path
         # Each entry: (params type, response factory, runner, result-data keys
         # with defaults). ok/message are passed through from the H2Result.
@@ -3774,14 +3788,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         import json as _json
         import uuid
 
-        from vibe.app_server._h2 import (
-            H2Result,
-            HarnessSnapshot,
-            _ledger_append,
-            harness_dir,
-            runs_dir,
-        )
-
         if not harness_dir(vibe_home).exists():
             return H2Result(
                 ok=False, message="Harness not initialized. Run /h2 init first."
@@ -3919,13 +3925,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         env_keys: frozenset[str] = frozenset(),
     ) -> list[dict[str, str]]:
         """Step 1: propose candidate edit sets via a headless LLM call."""
-        from vibe.app_server._h2 import (
-            PROPOSER_SYSTEM_PROMPT,
-            build_proposer_prompt,
-            call_headless_llm,
-            parse_proposer_response,
-        )
-
         proposer_response = await call_headless_llm(
             build_proposer_prompt(base_files, params.task, params.max_candidates),
             system_prompt=PROPOSER_SYSTEM_PROMPT,
@@ -3951,12 +3950,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         """Steps 2-3 for one candidate: apply edits, validate, stage, probe,
         judge. Returns ``(candidate record, cost_usd)``.
         """
-        from vibe.app_server._h2 import (
-            _ledger_append,
-            run_probe,
-            validate_harness_files,
-        )
-
         candidate_files = dict(base_files)
         for path, content in edits.items():
             if content == "":
@@ -4056,13 +4049,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         """
         from pathlib import Path as _Path
 
-        from vibe.app_server._h2 import (
-            JUDGE_SYSTEM_PROMPT,
-            build_judge_prompt,
-            call_headless_llm,
-            parse_judge_response,
-        )
-
         if probe_result.trajectory_path:
             traj_path = _Path(probe_result.trajectory_path)
             if traj_path.exists():
@@ -4112,18 +4098,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         """
         import shutil
 
-        from vibe.app_server._h2 import (
-            HARNESS_MUTATION_LOCK,
-            H2Result,
-            HarnessSnapshot,
-            _atomic_swap,
-            _ledger_append,
-            backup_dir,
-            harness_dir,
-            runs_dir,
-            validate_run_id,
-        )
-
         err = validate_run_id(run_id)
         if err:
             return H2Result(ok=False, message=err)
@@ -4137,7 +4111,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         hd = harness_dir(vibe_home)
 
-        with HARNESS_MUTATION_LOCK:
+        with harness_mutation_lock(vibe_home):
             # Back up the current live harness before the swap.
             backup = backup_dir(vibe_home, f"adopt-{run_id}")
             if hd.exists():
@@ -4174,14 +4148,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
     def _h2_report(self, vibe_home: Path, run_id: str) -> Any:
         """Generate a report for a run."""
         import json as _json
-
-        from vibe.app_server._h2 import (
-            H2Result,
-            HarnessSnapshot,
-            read_ledger,
-            runs_dir,
-            validate_run_id,
-        )
 
         err = validate_run_id(run_id)
         if err:
