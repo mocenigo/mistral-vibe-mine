@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
+from tests.stubs.fake_h2_sandbox import FakeH2Sandbox
 from vibe.app_server._h2 import h2_init, h2_list, h2_load, h2_reset, h2_save
 from vibe.utils.platform import is_windows
 
@@ -419,6 +421,7 @@ async def test_run_headless_kills_the_process_group_on_cancel(tmp_path):
             cwd=tmp_path,
             env=dict(os.environ),
             timeout_seconds=60,
+            sandbox=FakeH2Sandbox(),
         )
     )
     for _ in range(100):
@@ -564,14 +567,18 @@ async def test_probe_artifacts_do_not_poison_adopt(tmp_path, monkeypatch):
 
     seen_cmd: list[str] = []
 
-    async def fake_headless(cmd, *, cwd, env, timeout_seconds):
+    async def fake_headless(
+        cmd, *, cwd, env, timeout_seconds, sandbox, artifact_dir=None
+    ):
         seen_cmd.extend(cmd)
         prompt_path = Path(cmd[cmd.index("--prompt-file") + 1])
         assert prompt_path.read_text() == "task"
         return HISTORY_FIXTURE, "", 0
 
     monkeypatch.setattr(_h2, "_run_headless", fake_headless)
-    probe = await _h2.run_probe(home, candidate_files, "task", candidate_id, run_dir)
+    probe = await _h2.run_probe(
+        home, candidate_files, "task", candidate_id, run_dir, sandbox=FakeH2Sandbox()
+    )
     assert probe.error == ""
     assert "--prompt-file" in seen_cmd
 
@@ -699,7 +706,9 @@ async def test_headless_llm_passes_prompt_by_file(tmp_path, monkeypatch):
 
     captured: dict[str, object] = {}
 
-    async def fake_headless(cmd, *, cwd, env, timeout_seconds):
+    async def fake_headless(
+        cmd, *, cwd, env, timeout_seconds, sandbox, artifact_dir=None
+    ):
         captured["cmd"] = cmd
         prompt_path = Path(cmd[cmd.index("--prompt-file") + 1])
         captured["prompt"] = prompt_path.read_text()
@@ -707,7 +716,7 @@ async def test_headless_llm_passes_prompt_by_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_h2, "_run_headless", fake_headless)
     result = await _h2.call_headless_llm(
-        "PROMPT", system_prompt="SYSTEM", vibe_home=tmp_path
+        "PROMPT", system_prompt="SYSTEM", vibe_home=tmp_path, sandbox=FakeH2Sandbox()
     )
 
     assert result == "ok"
@@ -716,3 +725,33 @@ async def test_headless_llm_passes_prompt_by_file(tmp_path, monkeypatch):
     assert "--prompt-file" in cmd
     assert "PROMPT" not in cmd and "SYSTEM" not in cmd
     assert captured["prompt"] == "SYSTEM\n\nPROMPT"
+
+
+@pytest.mark.asyncio
+async def test_h2_run_refuses_before_artifacts_when_sandbox_unavailable(
+    tmp_path, monkeypatch
+):
+    """ADR 0026 refuses a run before side effects when no sandbox exists."""
+    from vibe.app_server.protocol import H2RunParams
+    from vibe.app_server.server import AppServer
+
+    home = _init(tmp_path)
+    server = object.__new__(AppServer)
+    telemetry_calls: list[str] = []
+
+    async def fail_telemetry():
+        telemetry_calls.append("telemetry")
+        raise RuntimeError("telemetry unavailable")
+
+    async def fail_propose(*args, **kwargs):
+        raise AssertionError("proposer must not be called without a sandbox")
+
+    monkeypatch.setattr(server, "_storage_telemetry", fail_telemetry)
+    monkeypatch.setattr(server, "_h2_propose", fail_propose)
+
+    result = await server._h2_run(cast(Any, object()), home, H2RunParams(task="task"))
+
+    assert not result.ok
+    assert "sandbox" in result.message.lower()
+    assert telemetry_calls == []
+    assert not any((home / "ppc" / "runs").iterdir())
