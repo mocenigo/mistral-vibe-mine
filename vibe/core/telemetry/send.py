@@ -1047,3 +1047,12 @@ class TelemetryClient:  # noqa: PLR0904 - one typed send_* method per event
             "vibe.ppc_decision.made",
             {"has_winner": has_winner, "candidates_count": candidates_count},
         )
+
+    def send_ppc_proposal_adopted(
+        self, *, component: str, backup_digest: str
+    ) -> None:
+        """A proposal was adopted into the live harness (with backup)."""
+        self.send_telemetry_event(
+            "vibe.ppc_proposal.adopted",
+            {"component": component, "backup_digest": backup_digest},
+        )
