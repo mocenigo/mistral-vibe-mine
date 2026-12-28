@@ -18113,7 +18113,10 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
 
         A remove of a path absent from the target layer can fail the layer's
         preflight, so every remove is emitted only for paths the layer
-        actually holds.
+        actually holds. Layers are patched separately: one merged preflight
+        would see the same model path removed twice and reject the whole
+        cleanup. A cleanup failure aborts the standard pick rather than
+        leaving the persistence level active behind it.
         """
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
@@ -18144,30 +18147,44 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             "/persistent_effort",
             "/freehand_effort",
         ]
-        ops = [
-            ConfigWriteOpWire(op="remove", path=path, target_layer=layer_name)
-            for layer_name in sorted(layer_names)
-            for path in top_level_paths
-            if layer_holds(layer_name, path)
-        ]
-        ops.extend(
-            ConfigWriteOpWire(
-                op="remove", path=model_thinking_path(alias), target_layer=layer_name
+        ops_by_layer: dict[str, list[ConfigWriteOpWire]] = {}
+        for layer_name in sorted(layer_names):
+            layer_ops = [
+                ConfigWriteOpWire(op="remove", path=path, target_layer=layer_name)
+                for path in top_level_paths
+                if layer_holds(layer_name, path)
+            ]
+            layer_ops.extend(
+                ConfigWriteOpWire(
+                    op="remove",
+                    path=model_thinking_path(alias),
+                    target_layer=layer_name,
+                )
+                for alias in config.models
+                if layer_holds(layer_name, model_thinking_path(alias))
             )
-            for layer_name in sorted(layer_names)
-            for alias in config.models
-            if layer_holds(layer_name, model_thinking_path(alias))
-        )
+            if layer_ops:
+                ops_by_layer[layer_name] = layer_ops
 
-        patches = config_write_ops_to_patches(
-            config,
-            ops,
-            sparse_override_model_aliases=await orchestrator.sparse_override_model_aliases(),
-        )
-        try:
-            await orchestrator.apply_patch(patches, reason="clear persistence level")
-        except Exception:
-            pass  # Best-effort cleanup; the standard level write proceeds anyway
+        sparse_aliases = await orchestrator.sparse_override_model_aliases()
+        for layer_name, ops in ops_by_layer.items():
+            patches = config_write_ops_to_patches(
+                config, ops, sparse_override_model_aliases=sparse_aliases
+            )
+            try:
+                failures = await orchestrator.apply_patch(
+                    patches, reason=f"clear persistence level: {layer_name}"
+                )
+            except Exception as exc:
+                raise SessionBackendError(
+                    ProtocolErrorCode.INVALID_PARAMS,
+                    f"Failed to clear persistence level from {layer_name}: {exc}",
+                ) from exc
+            if failures:
+                raise SessionBackendError(
+                    ProtocolErrorCode.INVALID_PARAMS,
+                    f"Failed to clear persistence level from {layer_name}: {failures[0]}",
+                )
 
     async def _write_default_model_config(
         self, params: ModelConfigWriteParams
