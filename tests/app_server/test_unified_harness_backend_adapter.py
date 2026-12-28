@@ -10538,6 +10538,66 @@ async def test_a_standard_level_pick_clears_a_session_vibex_level_from_the_overr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("level", ["persistent", "persistent-freehand"])
+@pytest.mark.parametrize("session_only", [False, True])
+async def test_a_standard_level_pick_clears_a_saved_vibex_level(
+    level: str,
+    session_only: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    process_services: ProcessServices,
+    tmp_path: Path,
+) -> None:
+    """Saved and session-only standard picks clear saved Vibex levels."""
+    pytest.importorskip("mistralai_vibe_local_harness.vibe")
+    from vibe.app_server._runtime import HarnessProcess
+    from vibe.app_server._unified_harness_backend_adapter import (
+        UnifiedHarnessBackendAdapter,
+        UnifiedSessionSettings,
+    )
+    from vibe.app_server.protocol import ModelConfigWriteParams
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    process = HarnessProcess(services=process_services)
+    context = await process.build_unified_session_context(
+        SessionOptions(cwd=str(tmp_path))
+    )
+    session = _RecordingSession()
+    adapter = UnifiedHarnessBackendAdapter(
+        cast(Any, session),
+        context,
+        context.derive(UnifiedSessionSettings()),
+        runtime_host=LOCAL_RUNTIME,
+        session_hosts=NO_SESSION_HOSTS,
+    )
+
+    written = await adapter.write_model_config(
+        ModelConfigWriteParams(
+            session_id=_RecordingSession.session_id,
+            reasoning_effort=level,
+            vibex_level_effort="low",
+        )
+    )
+    assert written.response.failures == []
+    config = context.config_orchestrator.config
+    assert config.vibex_level == level
+
+    written = await adapter.write_model_config(
+        ModelConfigWriteParams(
+            session_id=_RecordingSession.session_id,
+            reasoning_effort="high",
+            session_only=session_only,
+        )
+    )
+
+    assert written.response.failures == []
+    config = context.config_orchestrator.config
+    assert config.vibex_level == ""
+    assert config.system_prompt_id not in {"cli_autonomous", "cli_freehand"}
+    assert config.get_active_model().thinking == "high"
+
+
+@pytest.mark.asyncio
 async def test_a_combined_model_and_vibex_level_pick_made_during_setup_replays_both(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

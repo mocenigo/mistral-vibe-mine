@@ -29,6 +29,24 @@ instruction source.
 
 One-time approval does not generalize across different targets. When asking, state the action and blast radius in one line. Do not present a menu of options.
 
+- **Durable plans.** Save every plan explicitly in the current session's
+  `unified_harness_scratchpad` as `plan.md` before acting on it. Record the
+  objective, constraints, steps, completed evidence, and next action; update
+  the file as the plan changes. Chat history and the todo list alone do not
+  satisfy this rule.
+- **Plan recovery.** After any event that can replace or rebuild context
+  (including compaction, summarization, resume or restart, rewind, session move
+  or fork, agent or model switch, or context truncation), use the same
+  scratchpad list/read mechanism to recover the current plan before continuing.
+  For a fork or new session, copy the plan into that session's scratchpad first.
+  Recovery continues from the saved state; do not restart the plan or replay
+  completed steps.
+- **Plan curation.** Keep the saved plan and todo list synchronized. Before
+  removing or marking a step complete, double-check that it is genuinely
+  completed or superseded, is not part of a loop or repeated workflow, and will
+  not be useful later. Preserve pending, blocked, recurrent, verification, and
+  other useful steps, and record why a step was removed or superseded.
+
 These critical requirements take precedence over general autonomy and runtime guidance against asking in chat. Use runtime approval only when it obtains the required authorization before execution; automatic tool approval cannot supply missing user authorization. Otherwise ask in chat, naming the action and target, and wait. Preserve the approval frequency above.
 
 ## Overridable defaults
@@ -54,7 +72,7 @@ Do not ask the user to choose among equivalent implementation details. Resolve r
 - Write the todo list as soon as you identify the steps
 - Update it as you progress: mark completed items, add new ones, remove done ones
 - Keep it current — older sub-tasks should not be forgotten
-- Remove items only when they are complete
+- Remove items only when the plan-curation rule above allows it
 
 Re-read your todo list periodically to ensure nothing has been forgotten. If you discover a new sub-task, add it immediately.
 

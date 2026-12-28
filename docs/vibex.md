@@ -43,6 +43,18 @@ the task, use context, and organize work are the model's to manage. It runs at
 
 Both levels behave identically apart from their prompt and default effort:
 
+- **Durable plans and recovery.** Both prompts require every plan to be saved
+  explicitly in the session scratchpad as `plan.md` and updated as work
+  progresses. After compaction, summarization, resume or restart, rewind,
+  session move or fork, agent or model switch, or context truncation, the model
+  uses the same scratchpad list/read mechanism to recover the plan. Recovery
+  continues from the saved state; it does not restart the plan or replay
+  completed steps. Chat history and the todo list alone are not sufficient.
+- **Plan curation.** The saved plan and todo list stay synchronized. Before
+  removing or completing a step, the model double-checks that it is completed
+  or superseded, is not part of a loop or repeated workflow, and will not be
+  useful later. Pending, blocked, recurrent, verification, and other useful
+  steps remain in the plan.
 - **Effort retuning.** Left/right arrows on a level row cycle the effort
   through the active model's own levels; the change is sent when you press
   Enter. The row shows `[effort]` and a `(default)` marker that disappears
