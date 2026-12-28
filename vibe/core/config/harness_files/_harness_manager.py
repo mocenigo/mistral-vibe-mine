@@ -26,8 +26,8 @@ from vibe.core.paths import (
     dedup_paths,
     find_local_config_dirs,
 )
-from vibe.core.paths._managed_trust import is_link_or_junction, managed_path_refusal
 from vibe.core.paths._local_config_files import _vibe_dir_name
+from vibe.core.paths._managed_trust import is_link_or_junction, managed_path_refusal
 from vibe.core.trusted_folders import TrustedFoldersManager, trusted_folders_manager
 from vibe.observability.logging import logger
 from vibe.utils.agents_md import AgentsMdDoc, agents_md_text

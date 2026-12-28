@@ -273,8 +273,9 @@ def main() -> None:
     # Set VIBEX_MODE when invoked as vibex-acp so the app server loads
     # config_vibex.toml as an overlay. Detect from the entry point name.
     import os as _os
+
     _invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
-    if _invocation in ("vibex-acp", "vibex-acp.exe"):
+    if _invocation in {"vibex-acp", "vibex-acp.exe"}:
         _os.environ["VIBEX_MODE"] = "1"
 
     from vibe.app_server._background_worker_process import (

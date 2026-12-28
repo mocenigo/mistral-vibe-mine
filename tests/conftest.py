@@ -56,10 +56,11 @@ from vibe.utils.token_store import TOKEN_STORE_ENV_VAR, reset_token_store_state
 
 respx.mocks.DEFAULT_MOCKER = HTTPCore2Mocker.name
 
-# A developer shell may export VIBEX_MODE=1 (leaked from a live vibex
-# session). The suite tests plain vibe unless a test sets the flag itself,
-# so scrub it once, before anything imports.
-os.environ.pop("VIBEX_MODE", None)
+# A developer shell may export these from a live vibex session. The suite
+# tests plain vibe unless a test sets the flags itself. Scrub them before
+# test modules import; mode-dependent discovery reads them at call time.
+for name in ("VIBEX_MODE", "VIBEX_ENTRYPOINT"):
+    os.environ.pop(name, None)
 
 _TESTS_ROOT = Path(__file__).parent
 _HOST_PLATFORM = sys.platform

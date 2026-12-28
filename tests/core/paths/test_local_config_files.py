@@ -138,3 +138,21 @@ class TestLocalConfigDirsOr:
         a = LocalConfigDirs(tools=(Path("/a/.vibe/tools"),))
         assert (a | LocalConfigDirs()) == a
         assert (LocalConfigDirs() | a) == a
+
+
+def test_vibe_directory_name_is_resolved_at_call_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Importing the module must not freeze .vibe versus .vibex discovery."""
+    for name in (".vibe", ".vibex"):
+        (tmp_path / name / "tools").mkdir(parents=True)
+    resolved = tmp_path.resolve()
+
+    monkeypatch.delenv("VIBEX_MODE", raising=False)
+    plain = find_local_config_dirs(tmp_path)
+    assert resolved / ".vibe" in plain.config_dirs
+
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    vibex = find_local_config_dirs(tmp_path)
+    assert resolved / ".vibex" in vibex.config_dirs
+    assert resolved / ".vibe" not in vibex.config_dirs

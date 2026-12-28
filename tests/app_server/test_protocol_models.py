@@ -142,7 +142,8 @@ def test_wire_models_serialize_camel_case_and_reject_snake_case_wire_keys() -> N
 
 def test_model_config_write_params_round_trip_vibex_level_effort() -> None:
     """A Vibex level pick carries the ←→ effort override on the wire, and the
-    field stays optional so a plain pick never sets it."""
+    field stays optional so a plain pick never sets it.
+    """
     params = ModelConfigWriteParams.model_validate({
         "sessionId": "session-1",
         "reasoningEffort": "persistent",

@@ -131,11 +131,11 @@ def load_system_prompt(prompt_id: str) -> str:
 
     # A harness directory overrides the built-in prompt. Two sources, in
     # order: VIBE_HARNESS_DIR (an H2 probe's candidate harness), then the
-    # live harness under VIBE_HOME when running as Vibex. This is how the
+    # live harness under VIBE_HOME, created by /h2 init. This is how the
     # PPC loop closes: /h2 init, load, reset and adopt change the live
     # harness, and the next session picks it up here.
     harness_dir = os.environ.get("VIBE_HARNESS_DIR", "")
-    if not harness_dir and os.environ.get("VIBEX_MODE") == "1":
+    if not harness_dir:
         from vibe.core.paths import VIBE_HOME
 
         harness_dir = str(VIBE_HOME.path / "harness")

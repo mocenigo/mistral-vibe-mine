@@ -75,14 +75,16 @@ The harness is a directory of prompt files under `~/.vibex/harness/`:
 never editable by the loop), `skills/`, and `sub_agents/`. Whole-file
 replacement, a deny-by-default surface, per-file and total size caps, content
 digests, staged swaps with rollback on failure, and an append-only ledger at
-`~/.vibex/ppc/ledger.jsonl`.
+`~/.vibex/ppc/ledger.jsonl`. Mutations serialize across processes through
+`.harness.lock`; a crash during a swap leaves the previous tree visible as a
+`harness.bak-*` backup.
 
 | Command | Effect |
 | --- | --- |
 | `/h2 init` | Build the harness from the current prompts into a read-only factory at `saves/_factory/` |
 | `/h2 status` | Live digest, size, whether it matches the factory |
 | `/h2 save <name>` | Snapshot the live harness as a named save |
-| `/h2 load <name\|digest>` | Load a save or backup by name or digest prefix; backs up the current harness first |
+| `/h2 load <name\|digest>` | Load a save or backup by name or unique digest prefix; backs up the current harness first |
 | `/h2 reset [name\|digest]` | Restore a snapshot, or factory defaults with no argument |
 | `/h2 list` | List saves, backups, and runs |
 | `/h2 run <task>` | Run the optimization loop (below) |
@@ -91,7 +93,7 @@ digests, staged swaps with rollback on failure, and an append-only ledger at
 
 ### The optimization loop (`/h2 run <task>`)
 
-1. **Propose.** A headless `vibex -p` call asks a proposer model for candidate
+1. **Propose.** A headless `vibex --prompt-file` call asks a proposer model for candidate
    harnesses — whole-file edit sets, `""` meaning delete; three by default,
    one to eight.
 2. **Gate.** Each candidate is validated: frozen files untouched, paths inside
@@ -105,8 +107,9 @@ digests, staged swaps with rollback on failure, and an append-only ledger at
 5. **Select.** The highest-scoring candidate that passed or partially passed
    becomes the run's `final/`. Nothing is live yet.
 
-Runs write to `~/.vibex/ppc/runs/<run-id>/` with a `stages.json`, per-candidate
-artifacts, and ledger entries. The loop emits `ppc_proposal`, `ppc_probe`, and
+Runs write to `~/.vibex/ppc/runs/<run-id>/` with a `stages.json`, clean
+per-candidate snapshots, separate artifacts under `artifacts/<candidate-id>/`,
+and ledger entries. The loop emits `ppc_proposal`, `ppc_probe`, and
 `ppc_decision` telemetry, and `/h2 adopt` emits `ppc_proposal_adopted`; a
 telemetry failure degrades to an uninstrumented run, never a failed one.
 
@@ -121,9 +124,10 @@ The levels and the harness both feed the system prompt, and the harness wins
 when it exists. The precedence in `load_system_prompt`:
 
 1. `VIBE_HARNESS_DIR` — set by the loop for probes; the candidate harness.
-2. The live harness at `~/.vibex/harness` — when running as vibex and the
-   harness is initialized (`systemprompt.md` present). Its files are composed:
-   system prompt, then non-empty tool guidance, then guardrails.
+2. The live harness under `VIBE_HOME` (`~/.vibex/harness` for vibex,
+   `~/.vibe/harness` for plain vibe) — when initialized (`systemprompt.md`
+   present). Its files are composed: system prompt, then non-empty tool
+   guidance, then guardrails.
 3. The built-in prompt for the configured `system_prompt_id` — including the
    two persistence levels' prompts.
 
@@ -162,7 +166,7 @@ convinces you. `/h2 reset` returns to the factory at any time.
 | `vibex_persistent_effort` | Effort override for `persistent`; empty means its default (`high`) |
 | `vibex_freehand_effort` | Effort override for `persistent-freehand`; empty means `medium` |
 | `config_vibex.toml` | Vibex-only config overlay above `config.toml`; saved persistence picks write here and also pin the effort in the session's overrides layer, session-only picks write to the overrides layer only |
-| `VIBEX_MODE=1` | Marks a vibex process: picker levels, harness override, vibex config layer. Set unconditionally by the vibex entry points; plain `vibe` clears a leaked value |
+| `VIBEX_MODE=1` | Marks a vibex process: picker levels and vibex config layer. Set unconditionally by the vibex entry points; plain `vibe` clears a leaked value. A live harness applies in both modes |
 | `VIBEX_ENTRYPOINT=1` | Set by the vibex entry points so the inner launcher can tell a vibex launch from a leaked `VIBEX_MODE` |
 | `VIBE_HOME` | `~/.vibex` for vibex; holds config, harness, saves, ppc runs, logs |
 | `VIBE_HARNESS_DIR` | Mounts a candidate harness for one headless probe |

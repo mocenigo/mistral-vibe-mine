@@ -8,6 +8,7 @@ from pathlib import Path
 def _vibe_dir_name() -> str:
     """The local project directory name: .vibex when VIBEX_MODE=1, else .vibe."""
     import os
+
     return ".vibex" if os.environ.get("VIBEX_MODE") == "1" else ".vibe"
 
 
@@ -31,11 +32,6 @@ def dedup_paths(paths: Iterable[Path]) -> list[Path]:
     return [p for i, p in enumerate(resolved) if p not in resolved[:i]]
 
 
-_VIBE_DIR = Path(_vibe_dir_name())
-_TOOLS_SUBDIR = _VIBE_DIR / "tools"
-_VIBE_SKILLS_SUBDIR = _VIBE_DIR / "skills"
-_PLUGINS_SUBDIR = _VIBE_DIR / "plugins"
-_AGENTS_SUBDIR = _VIBE_DIR / "agents"
 _AGENTS_DIR = Path(".agents")
 _AGENTS_SKILLS_SUBDIR = _AGENTS_DIR / "skills"
 
@@ -61,9 +57,10 @@ class LocalConfigDirs:
 
 
 def find_local_config_dirs(root: Path) -> LocalConfigDirs:
-    """Inspect *root* for ``.vibe/`` and ``.agents/`` config directories.
+    """Inspect *root* for ``.vibe/`` or ``.vibex/`` and ``.agents/`` directories.
 
     Only the root itself is examined — no recursion into subdirectories.
+    The Vibe directory name is resolved at call time, not import time.
     """
     resolved = root.resolve()
     config_dirs: list[Path] = []
@@ -72,19 +69,19 @@ def find_local_config_dirs(root: Path) -> LocalConfigDirs:
     plugins: list[Path] = []
     agents: list[Path] = []
 
-    vibe_dir = resolved / _VIBE_DIR
+    vibe_dir = resolved / _vibe_dir_name()
     if _safe_is_dir(vibe_dir):
         has_content = False
-        if _safe_is_dir(candidate := resolved / _TOOLS_SUBDIR):
+        if _safe_is_dir(candidate := vibe_dir / "tools"):
             tools.append(candidate)
             has_content = True
-        if _safe_is_dir(candidate := resolved / _VIBE_SKILLS_SUBDIR):
+        if _safe_is_dir(candidate := vibe_dir / "skills"):
             skills.append(candidate)
             has_content = True
-        if _safe_is_dir(candidate := resolved / _PLUGINS_SUBDIR):
+        if _safe_is_dir(candidate := vibe_dir / "plugins"):
             plugins.append(candidate)
             has_content = True
-        if _safe_is_dir(candidate := resolved / _AGENTS_SUBDIR):
+        if _safe_is_dir(candidate := vibe_dir / "agents"):
             agents.append(candidate)
             has_content = True
         if (

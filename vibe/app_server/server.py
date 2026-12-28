@@ -83,7 +83,6 @@ from vibe.app_server._execution import (
     raise_if_cancelled,
 )
 from vibe.app_server._h2 import (
-    HARNESS_MUTATION_LOCK,
     JUDGE_SYSTEM_PROMPT,
     PROPOSER_SYSTEM_PROMPT,
     H2Result,
@@ -101,6 +100,7 @@ from vibe.app_server._h2 import (
     h2_save,
     h2_status,
     harness_dir,
+    harness_mutation_lock,
     parse_judge_response,
     parse_proposer_response,
     read_ledger,
@@ -3788,7 +3788,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         import json as _json
         import uuid
 
-
         if not harness_dir(vibe_home).exists():
             return H2Result(
                 ok=False, message="Harness not initialized. Run /h2 init first."
@@ -4050,7 +4049,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         """
         from pathlib import Path as _Path
 
-
         if probe_result.trajectory_path:
             traj_path = _Path(probe_result.trajectory_path)
             if traj_path.exists():
@@ -4100,7 +4098,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         """
         import shutil
 
-
         err = validate_run_id(run_id)
         if err:
             return H2Result(ok=False, message=err)
@@ -4114,7 +4111,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         hd = harness_dir(vibe_home)
 
-        with HARNESS_MUTATION_LOCK:
+        with harness_mutation_lock(vibe_home):
             # Back up the current live harness before the swap.
             backup = backup_dir(vibe_home, f"adopt-{run_id}")
             if hd.exists():
@@ -4151,7 +4148,6 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
     def _h2_report(self, vibe_home: Path, run_id: str) -> Any:
         """Generate a report for a run."""
         import json as _json
-
 
         err = validate_run_id(run_id)
         if err:
