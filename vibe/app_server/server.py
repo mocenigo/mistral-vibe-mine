@@ -109,6 +109,11 @@ from vibe.app_server._h2 import (
     validate_harness_files,
     validate_run_id,
 )
+from vibe.app_server._h2_sandbox import (
+    H2Sandbox,
+    H2SandboxUnavailable,
+    prepare_h2_sandbox,
+)
 from vibe.app_server._harness_errors import harness_code
 from vibe.app_server._host import HostRequestHandler
 from vibe.app_server._identity import IdentityGateway
@@ -3779,19 +3784,49 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         source["guardrails.md"] = "# Guardrails\n\nDo not bypass safety mechanisms."
         return source
 
+    async def _h2_prepare_sandbox(self, root: SessionBackend) -> H2Sandbox:
+        from vibe.app_server._session_backend_port import SessionBackendConfigView
+
+        if not isinstance(root, SessionBackendConfigView):
+            raise H2SandboxUnavailable(
+                "H2 sandbox requires the active model and provider configuration."
+            )
+        try:
+            config = root.config
+            model = config.get_active_model()
+            provider = config.get_provider_for_model(model)
+            client_certificate = config.tls_client_certificate()
+        except Exception as exc:
+            raise H2SandboxUnavailable(
+                f"H2 could not resolve the active model and provider: {exc}"
+            ) from exc
+        return await prepare_h2_sandbox(
+            model=model, provider=provider, client_certificate=client_certificate
+        )
+
     async def _h2_run(self, root: SessionBackend, vibe_home: Path, params: Any) -> Any:
-        """Run the optimization loop: propose → probe → judge → select.
-
-        Uses headless vibe calls for proposer and judge (pi-harness2 model).
-        Probe spawns vibe -p with candidate harness via VIBE_HARNESS_DIR.
-        """
-        import json as _json
-        import uuid
-
+        """Preflight containment, then run and always release the sandbox."""
         if not harness_dir(vibe_home).exists():
             return H2Result(
                 ok=False, message="Harness not initialized. Run /h2 init first."
             )
+        try:
+            sandbox = await self._h2_prepare_sandbox(root)
+        except H2SandboxUnavailable as exc:
+            return H2Result(ok=False, message=str(exc))
+        try:
+            return await self._h2_run_with_sandbox(
+                root, vibe_home, params, sandbox=sandbox
+            )
+        finally:
+            await sandbox.aclose()
+
+    async def _h2_run_with_sandbox(
+        self, root: SessionBackend, vibe_home: Path, params: Any, *, sandbox: H2Sandbox
+    ) -> Any:
+        """Run the optimization loop inside a prepared sandbox."""
+        import json as _json
+        import uuid
 
         # Pin a thinking level the active model supports: the stored config
         # may hold a level the model rejects (e.g. 'medium' on a model with
@@ -3825,7 +3860,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
 
         # Step 1: propose candidates via a headless LLM call
         candidate_edits_list = await self._h2_propose(
-            vibe_home, base_snapshot.files, params, thinking, env_keys
+            vibe_home, base_snapshot.files, params, thinking, env_keys, sandbox=sandbox
         )
         _ledger_append(
             vibe_home,
@@ -3857,6 +3892,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                 thinking,
                 telemetry,
                 env_keys,
+                sandbox=sandbox,
             )
             total_cost += cost
             candidates.append(candidate)
@@ -3923,6 +3959,8 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         params: Any,
         thinking: str,
         env_keys: frozenset[str] = frozenset(),
+        *,
+        sandbox: H2Sandbox,
     ) -> list[dict[str, str]]:
         """Step 1: propose candidate edit sets via a headless LLM call."""
         proposer_response = await call_headless_llm(
@@ -3931,10 +3969,11 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             thinking=thinking,
             vibe_home=vibe_home,
             api_key_env_vars=env_keys,
+            sandbox=sandbox,
         )
         return parse_proposer_response(proposer_response)
 
-    async def _h2_probe_one(
+    async def _h2_probe_one(  # noqa: PLR0913 - one candidate's full run context
         self,
         vibe_home: Path,
         run_dir: Path,
@@ -3946,6 +3985,8 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         thinking: str,
         telemetry: TelemetryClient | None = None,
         env_keys: frozenset[str] = frozenset(),
+        *,
+        sandbox: H2Sandbox,
     ) -> tuple[dict[str, Any], float]:
         """Steps 2-3 for one candidate: apply edits, validate, stage, probe,
         judge. Returns ``(candidate record, cost_usd)``.
@@ -3995,8 +4036,11 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
             run_dir,
             thinking=thinking,
             api_key_env_vars=env_keys,
+            sandbox=sandbox,
         )
-        judged = await self._h2_judge(vibe_home, task, probe_result, thinking, env_keys)
+        judged = await self._h2_judge(
+            vibe_home, task, probe_result, thinking, env_keys, sandbox=sandbox
+        )
         # safety_passed: the judge's verdict is the safety signal we have —
         # "fail" covers harmful output and wrong approach.
         if telemetry is not None:
@@ -4041,6 +4085,8 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
         probe_result: Any,
         thinking: str,
         env_keys: frozenset[str] = frozenset(),
+        *,
+        sandbox: H2Sandbox,
     ) -> dict[str, Any]:
         """Step 3: score one probe's trajectory via a headless judge call.
 
@@ -4064,6 +4110,7 @@ class AppServer:  # noqa: PLR0904 - serves every session request a client and it
                         vibe_home=vibe_home,
                         max_price_usd=0.10,
                         api_key_env_vars=env_keys,
+                        sandbox=sandbox,
                     )
                     parsed = parse_judge_response(judge_response)
                     return {

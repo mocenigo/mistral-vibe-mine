@@ -33,6 +33,7 @@ import time
 from typing import Any
 import uuid
 
+from vibe.app_server._h2_sandbox import H2Sandbox
 from vibe.utils.file_lock import exclusive_file_lock
 from vibe.utils.platform import is_windows
 
@@ -879,14 +880,10 @@ def _headless_spawn_options() -> dict[str, Any]:
     return {"start_new_session": True}
 
 
-async def _run_headless(
+async def _run_headless_process(
     cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_seconds: float
 ) -> tuple[str, str, int | None]:
-    """Spawn a headless vibe command, capture output, kill on expiry.
-
-    Returns ``(stdout, stderr, returncode)``; the code is None when the hard
-    timeout hit (output discarded).
-    """
+    """Direct process runner used only by the pass-through test double."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(cwd),
@@ -904,7 +901,6 @@ async def _run_headless(
         await proc.wait()
         return "", "", None
     except BaseException:
-        # Cancellation or any other failure must not leak the child.
         _kill_process_group(proc)
         try:
             await proc.wait()
@@ -918,13 +914,33 @@ async def _run_headless(
     )
 
 
-async def run_probe(
+async def _run_headless(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout_seconds: float,
+    sandbox: H2Sandbox,
+    artifact_dir: Path | None = None,
+) -> tuple[str, str, int | None]:
+    """Run one headless command inside the prepared boundary."""
+    return await sandbox.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        timeout_seconds=timeout_seconds,
+        artifact_dir=artifact_dir,
+    )
+
+
+async def run_probe(  # noqa: PLR0913 - the run context plus per-call knobs
     vibe_home: Path,
     candidate_files: dict[str, str],
     task: str,
     candidate_id: str,
     run_dir: Path,
     *,
+    sandbox: H2Sandbox,
     thinking: str = "",
     max_price_usd: float = 0.50,
     time_limit_seconds: float = 120.0,
@@ -980,7 +996,12 @@ async def run_probe(
             cmd += ["--thinking", thinking]
 
         stdout, stderr_text, returncode = await _run_headless(
-            cmd, cwd=ws, env=env, timeout_seconds=time_limit_seconds + 30
+            cmd,
+            cwd=ws,
+            env=env,
+            timeout_seconds=time_limit_seconds + 30,
+            sandbox=sandbox,
+            artifact_dir=artifact_dir,
         )
         if returncode is None:
             return ProbeResult(
@@ -1031,6 +1052,7 @@ async def run_probe(
 async def call_headless_llm(
     prompt: str,
     *,
+    sandbox: H2Sandbox,
     system_prompt: str = "",
     thinking: str = "",
     max_price_usd: float = 0.25,
@@ -1077,7 +1099,11 @@ async def call_headless_llm(
             cmd += ["--thinking", thinking]
 
         stdout, _, _ = await _run_headless(
-            cmd, cwd=ws, env=env, timeout_seconds=time_limit_seconds + 15
+            cmd,
+            cwd=ws,
+            env=env,
+            timeout_seconds=time_limit_seconds + 15,
+            sandbox=sandbox,
         )
         return stdout
 
