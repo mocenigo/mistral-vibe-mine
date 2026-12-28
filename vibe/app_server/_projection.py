@@ -28,7 +28,7 @@ from vibe.app_server.models import (
     DebugLogPage,
     SkillSummary,
 )
-from vibe.config_values import ThinkingLevel
+from vibe.config_values import ThinkingLevel, append_vibex_levels, is_vibex_level
 from vibe.core.agents import AgentManager, AgentProfile
 from vibe.core.config import (
     ModelConfig,
@@ -260,7 +260,6 @@ def _route_facts(
         ModelFactsError,
         compile_agent_route_facts,
     )
-    from vibe.config_values import append_vibex_levels, is_vibex_level
 
     # Vibex levels exist only in the vibex fork's own sessions: the picker
     # never offers them when this server runs as plain vibe.

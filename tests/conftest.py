@@ -358,6 +358,11 @@ def config_dir(monkeypatch: pytest.MonkeyPatch, _fixture_dirs: Path) -> Path:
         key = name.upper()
         if key == "VIBE_HOME" or key.split("__", 1)[0] in _CONFIG_ENV_NAMES:
             monkeypatch.delenv(name)
+    # A shell running vibex leaks these into every test, flipping
+    # identity-dependent behavior (picker levels, session store, hints).
+    # Tests that need vibex mode set it themselves.
+    for name in ("VIBEX_MODE", "VIBEX_ENTRYPOINT"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("vibe.utils.vibe_home._DEFAULT_VIBE_HOME", config_dir)
     agents_dir = tmp_path / ".agents"
     agents_dir.mkdir(parents=True, exist_ok=True)

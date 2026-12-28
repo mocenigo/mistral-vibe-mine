@@ -1273,6 +1273,7 @@ from vibe.core.config.layers.model_catalog import (
     set_catalog_and_reload,
 )
 from vibe.core.config.layers.overrides import OverridesLayer
+from vibe.core.config.layers.vibex import VibexConfigLayer
 from vibe.core.config.models import ModelConfig, standard_thinking_level
 from vibe.core.config.orchestrator import ConfigOrchestrator, ConfigPatchValidationError
 from vibe.core.config.vibe_schema import outside_workdir_denied
@@ -1492,8 +1493,6 @@ def _vibex_model_effort_ops(
     """
     try:
         active_model = config.get_active_model()  # type: ignore[attr-defined]
-        from vibe.app_server._config_paths import model_thinking_path
-
         return [
             ConfigWriteOpWire(
                 op="set",
@@ -17933,8 +17932,6 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         """
         if session_only:
             return OverridesLayer.NAME
-        from vibe.core.config.layers.vibex import VibexConfigLayer
-
         orchestrator = self._context.config_orchestrator
         vibex_layer = next(
             (l for l in orchestrator.layers if isinstance(l, VibexConfigLayer)), None
@@ -18052,8 +18049,6 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             if active is not None and model_thinking_is_session_writable(
                 self._context.config_orchestrator, active.alias
             ):
-                from vibe.app_server._config_paths import model_thinking_path
-
                 ops.append(
                     ConfigWriteOpWire(
                         op="set",
@@ -18062,8 +18057,6 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
                         target_layer=OverridesLayer.NAME,
                     )
                 )
-
-        from vibe.app_server._config_write import config_write_ops_to_patches
 
         patches = config_write_ops_to_patches(
             config,
@@ -18097,8 +18090,6 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
 
         await self._apply_written_config()
 
-        from vibe.app_server.protocol import ConfigWriteResponse
-
         return SessionBackendResult(
             response=ConfigWriteResponse(
                 runtime=self._runtime, status=self._mutation_status()
@@ -18130,9 +18121,6 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
         """
         orchestrator = self._context.config_orchestrator
         config = orchestrator.config
-
-        from vibe.app_server._config_paths import model_thinking_path
-        from vibe.core.config.layers.vibex import VibexConfigLayer
 
         layer_names = {OverridesLayer.NAME}
         layer_names.update(
@@ -18181,8 +18169,6 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
             for alias in config.models
             if layer_holds(layer_name, model_thinking_path(alias))
         )
-
-        from vibe.app_server._config_write import config_write_ops_to_patches
 
         patches = config_write_ops_to_patches(
             config,

@@ -433,9 +433,12 @@ async def test_run_headless_kills_the_process_group_on_cancel(tmp_path):
     except asyncio.CancelledError:
         pass
 
-    await asyncio.sleep(0.3)
-    try:
-        os.kill(child_pid, 0)
-    except ProcessLookupError:
-        return  # dead — the group kill reached the grandchild
+    # SIGKILL delivery and reaping can lag under heavy load; poll for the
+    # grandchild's death instead of a single fixed wait.
+    for _ in range(100):
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            return  # dead — the group kill reached the grandchild
+        await asyncio.sleep(0.05)
     raise AssertionError(f"child process {child_pid} survived the cancel")

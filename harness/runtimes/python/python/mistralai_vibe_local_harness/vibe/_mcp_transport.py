@@ -88,16 +88,26 @@ _PRE_CALL_METHODS = frozenset({"initialize", "notifications/initialized", "tools
 
 
 def _vibe_distribution() -> tuple[str, str | None]:
-    """The name and version of the installed distribution that ships this Runtime.
+    """The product name and version of the distribution that ships this Runtime.
 
-    The combined ``mistral-vibe`` package, else the standalone Harness. The
-    version is None when the distribution's metadata has none.
+    The combined package — ``mistral-vibe``, or its Vibex fork, which renames
+    the distribution to ``mistral-vibex`` while keeping the ``mistral-vibe``
+    product name — else the standalone Harness. The fork's dist name comes
+    first so a fork environment that still carries stale ``mistral-vibe``
+    metadata resolves its own version. When no distribution metadata is found
+    the version is None rather than an exception, so an unusual install never
+    breaks the MCP transport at import.
     """
-    try:
-        return "mistral-vibe", importlib.metadata.version("mistral-vibe")
-    except importlib.metadata.PackageNotFoundError:
-        name = "mistralai-vibe-local-harness"
-        return name, importlib.metadata.version(name)
+    for dist, name in (
+        ("mistral-vibex", "mistral-vibe"),
+        ("mistral-vibe", "mistral-vibe"),
+        ("mistralai-vibe-local-harness", "mistralai-vibe-local-harness"),
+    ):
+        try:
+            return name, importlib.metadata.version(dist)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return "mistral-vibe", None
 
 
 def _vibe_client_info(name: str, version: str | None) -> Implementation | None:
@@ -120,7 +130,11 @@ _VIBE_DISTRIBUTION_NAME, _VIBE_DISTRIBUTION_VERSION = _vibe_distribution()
 
 # Default User-Agent of MCP HTTP calls; the host overrides it per product
 # (``MCPHTTPTransportPolicy.user_agent``) for connectors-gateway attribution.
-_VIBE_CLI_USER_AGENT = f"MistralAI-VibeCLI/{_VIBE_DISTRIBUTION_VERSION}"
+_VIBE_CLI_USER_AGENT = (
+    f"MistralAI-VibeCLI/{_VIBE_DISTRIBUTION_VERSION}"
+    if _VIBE_DISTRIBUTION_VERSION
+    else "MistralAI-VibeCLI"
+)
 
 # The `clientInfo` of the MCP handshake, so a server, stdio ones included, can
 # tell which client calls it. Without it, the MCP SDK names itself ("mcp" 0.1.0).

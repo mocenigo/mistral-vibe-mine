@@ -7,6 +7,7 @@ from pathlib import Path
 from vibe.core.config.layer import ConfigLayer, RawConfig
 from vibe.core.config.layers._base import BaseTomlConfigLayer
 from vibe.core.config.models import normalize_mcp_server_name
+from vibe.core.paths._local_config_files import _vibe_dir_name
 from vibe.core.paths._vibe_home import VIBE_HOME
 from vibe.core.trusted_folders import TrustedFoldersManager, trusted_folders_manager
 from vibe.utils.session_environment import fallback_cwd
@@ -88,7 +89,6 @@ class ProjectConfigLayer(BaseTomlConfigLayer):
 
     @property
     def _target_path(self) -> Path:
-        from vibe.core.paths._local_config_files import _vibe_dir_name
         return self._config_file_path or (self._root / _vibe_dir_name() / "config.toml")
 
     async def _save_to_store(self, next_config: RawConfig) -> str:
@@ -122,7 +122,6 @@ def project_config_candidates(root: Path) -> list[Path]:
     file is the project config.
     """
     stop = VIBE_HOME.path.parent
-    from vibe.core.paths._local_config_files import _vibe_dir_name
     candidates: list[Path] = []
     for directory in [root, *root.parents]:
         if directory == stop:

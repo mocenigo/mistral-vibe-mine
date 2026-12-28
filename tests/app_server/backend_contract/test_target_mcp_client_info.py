@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from importlib.metadata import version
 import json
 from pathlib import Path
 import sys
@@ -14,6 +13,7 @@ import tomli_w
 
 from tests.app_server.backend_contract.conftest import connect_backend_contract_client
 from tests.stubs import fake_mcp_stdio_server
+from vibe import __version__
 from vibe.app_server._process_services import ProcessServices
 from vibe.app_server.models import TextContentBlock
 from vibe.app_server.protocol import (
@@ -118,7 +118,9 @@ async def test_target_session_advertises_vibe_in_mcp_initialize(
         "local": "enabled",
         "remote": "enabled",
     }
-    expected = {"name": "mistral-vibe", "version": version("mistral-vibe")}
+    # The server advertises vibe.__version__; reading the distribution
+    # metadata instead would name the upstream package in this fork.
+    expected = {"name": "mistral-vibe", "version": __version__}
     assert http_client_infos == [expected] * max(1, len(http_client_infos))
     stdio_client_infos = [
         json.loads(line)
