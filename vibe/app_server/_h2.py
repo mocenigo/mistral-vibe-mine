@@ -937,8 +937,8 @@ async def run_probe(
 ) -> ProbeResult:
     """Run a single probe: stage harness, spawn headless vibe, collect trajectory.
 
-    The probe is a ``vibex -p <task> --output json`` run in a temp workspace
-    with the candidate harness mounted via ``VIBE_HARNESS_DIR``. Cost comes
+    The probe is a headless ``vibex`` run in a temp workspace with the
+    candidate harness mounted via ``VIBE_HARNESS_DIR``. Cost comes
     from the run's ``export.json``. Artifacts and sessions stay under
     ``run_dir/artifacts/<candidate_id>``, outside the candidate snapshot, so
     winner selection and adopt see only harness files.
