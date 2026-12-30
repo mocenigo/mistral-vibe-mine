@@ -19,11 +19,6 @@ from typing import NamedTuple
 import watchfiles
 
 from vibe.core.config.harness_files import HarnessFilesManager
-from vibe.core.config.harness_files._paths import (
-    GLOBAL_AGENTS_SKILLS_DIR,
-    GLOBAL_SKILLS_DIR,
-)
-from vibe.core.paths import VIBE_HOME
 from vibe.observability.logging import logger
 
 SKILL_WATCH_DEBOUNCE_MS = 300
@@ -61,9 +56,9 @@ def skill_watch_roots(
         for config_dir in _CONFIG_DIR_NAMES:
             polled.append(root / config_dir)
             candidates.append(root / config_dir / _SKILLS_DIR_NAME)
-    if "user" in harness_files.sources:
-        polled.extend([VIBE_HOME.path, GLOBAL_AGENTS_SKILLS_DIR.path.parent])
-        candidates.extend([GLOBAL_SKILLS_DIR.path, GLOBAL_AGENTS_SKILLS_DIR.path])
+    user_skill_paths = harness_files.user_skill_paths
+    polled.extend(path.parent for path in user_skill_paths)
+    candidates.extend(user_skill_paths)
     for candidate in candidates:
         if candidate.is_dir():
             recursive.append(candidate.resolve())

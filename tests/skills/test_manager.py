@@ -22,6 +22,17 @@ def skill_manager(vibe_config: VibeConfigSchema) -> SkillManager:
     return SkillManager(lambda: vibe_config)
 
 
+@pytest.fixture
+def vibex_skill_homes(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path]:
+    shared = config_dir / "skills"
+    vibex = tmp_path / ".vibex" / "skills"
+    monkeypatch.setenv("VIBE_HOME", str(vibex.parent))
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    return shared, vibex
+
+
 class TestSkillManagerDiscovery:
     def test_available_skills_is_frozen(self, skill_manager: SkillManager) -> None:
         frozen_skills = cast(dict[str, object], skill_manager.available_skills)
@@ -293,6 +304,54 @@ class TestSkillManagerSearchPaths:
         skills = manager.available_skills
         assert len(skills) == 1
         assert "valid-skill" in skills
+
+
+class TestVibexGlobalSkillDiscovery:
+    def test_discovers_shared_skill_when_vibex_dir_is_missing(
+        self, vibex_skill_homes: tuple[Path, Path]
+    ) -> None:
+        shared, _vibex = vibex_skill_homes
+        create_skill(shared, "shared-only", "From shared Vibe")
+
+        manager = SkillManager(lambda: build_test_vibe_config())
+
+        assert manager.available_skills["shared-only"].description == "From shared Vibe"
+
+    def test_discovers_shared_and_vibex_skills_together(
+        self, vibex_skill_homes: tuple[Path, Path]
+    ) -> None:
+        shared, vibex = vibex_skill_homes
+        create_skill(shared, "shared", "From shared Vibe")
+        create_skill(vibex, "vibex", "From Vibex")
+
+        manager = SkillManager(lambda: build_test_vibe_config())
+
+        assert set(manager.available_skills) == {"shared", "vibex"}
+
+    def test_vibex_skill_wins_a_duplicate_name(
+        self, vibex_skill_homes: tuple[Path, Path]
+    ) -> None:
+        shared, vibex = vibex_skill_homes
+        create_skill(shared, "duplicate", "From shared Vibe")
+        create_skill(vibex, "duplicate", "From Vibex")
+
+        manager = SkillManager(lambda: build_test_vibe_config())
+
+        skill = manager.available_skills["duplicate"]
+        assert skill.description == "From Vibex"
+        assert skill.skill_dir == vibex / "duplicate"
+
+    def test_plain_vibe_keeps_its_existing_global_discovery(
+        self, config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("VIBEX_MODE", raising=False)
+        create_skill(config_dir / "skills", "global", "From the Vibe home")
+        manager = SkillManager(lambda: build_test_vibe_config())
+        assert set(manager.available_skills) == {"global"}
+
+        monkeypatch.setenv("VIBE_HOME", str(tmp_path / ".vibex"))
+        manager = SkillManager(lambda: build_test_vibe_config())
+        assert manager.available_skills == {}
 
 
 class TestSkillManagerGetSkill:

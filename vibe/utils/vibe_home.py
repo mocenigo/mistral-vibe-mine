@@ -8,10 +8,15 @@ from pathlib import Path
 _DEFAULT_VIBE_HOME = Path.home() / ".vibe"
 
 
+def get_default_vibe_home() -> Path:
+    """The canonical shared home, ignoring a process's VIBE_HOME override."""
+    return _DEFAULT_VIBE_HOME
+
+
 def get_vibe_home() -> Path:
     if vibe_home := os.getenv("VIBE_HOME"):
         return _resolve(vibe_home)
-    return _DEFAULT_VIBE_HOME
+    return get_default_vibe_home()
 
 
 # Every path under the Vibe home is derived from this, many times per request.

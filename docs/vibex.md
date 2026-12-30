@@ -4,9 +4,12 @@ Vibex is a fork of Mistral Vibe that runs beside it. The `vibex` binary sets
 `VIBEX_MODE=1` and `VIBE_HOME=~/.vibex`, so its config, harness, and logs live
 apart from vibe's `~/.vibe`. Session logs are the exception: both apps share
 `~/.vibe/logs/session`, so a session started in one is resumable from the
-other. Persistence levels in the thinking picker, non-blocking user questions,
-and the harness2 (`/h2`) file-based harness layer on top of stock vibe. This
-document describes each and how they interact.
+other. Global skills are shared too: Vibex reads `~/.vibex/skills` first, then
+`~/.vibe/skills`, then `~/.agents/skills`. The first skill with a given name
+wins, so a Vibex-specific skill overrides its shared namesake. Plain vibe keeps
+its existing discovery paths. Persistence levels in the thinking picker,
+non-blocking user questions, and the harness2 (`/h2`) file-based harness layer
+sit on top of stock vibe. This document describes each and how they interact.
 
 ## Persistence — the `persistent` level
 

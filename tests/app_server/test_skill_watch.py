@@ -54,6 +54,23 @@ def test_watches_existing_skill_dirs_and_the_parents_that_could_grow_one(
     assert (tmp_path / ".vibe").resolve() in flat
 
 
+def test_vibex_watches_shared_and_vibex_skill_dirs(
+    config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = config_dir / "skills"
+    vibex = tmp_path / ".vibex" / "skills"
+    shared.mkdir()
+    vibex.mkdir(parents=True)
+    monkeypatch.setenv("VIBE_HOME", str(vibex.parent))
+    monkeypatch.setenv("VIBEX_MODE", "1")
+
+    roots = skill_watch_roots(HarnessFilesManager(sources=("user",)))
+
+    assert roots.recursive == [vibex.resolve(), shared.resolve()]
+    assert vibex.parent.resolve() in roots.polled
+    assert shared.parent.resolve() in roots.polled
+
+
 def test_watches_the_parent_of_a_configured_skill_path_not_created_yet(
     tmp_path: Path,
 ) -> None:

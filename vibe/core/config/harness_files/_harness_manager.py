@@ -15,6 +15,7 @@ from vibe.core.config.harness_files._paths import (
     GLOBAL_PROMPTS_DIR,
     GLOBAL_SKILLS_DIR,
     GLOBAL_TOOLS_DIR,
+    SHARED_VIBE_SKILLS_DIR,
 )
 from vibe.core.paths import (
     AGENTS_MD_FILENAME,
@@ -302,14 +303,19 @@ class HarnessFilesManager:
         return [d] if d.is_dir() else []
 
     @property
-    def user_skills_dirs(self) -> list[Path]:
+    def user_skill_paths(self) -> list[Path]:
         if "user" not in self.sources:
             return []
-        return [
-            d
-            for d in (GLOBAL_SKILLS_DIR.path, GLOBAL_AGENTS_SKILLS_DIR.path)
-            if d.is_dir()
-        ]
+        paths = [GLOBAL_SKILLS_DIR.path]
+        if os.environ.get("VIBEX_MODE") == "1":
+            # Vibex keeps its own overrides ahead of the shared Vibe skills.
+            paths.append(SHARED_VIBE_SKILLS_DIR.path)
+        paths.append(GLOBAL_AGENTS_SKILLS_DIR.path)
+        return dedup_paths(paths)
+
+    @property
+    def user_skills_dirs(self) -> list[Path]:
+        return [path for path in self.user_skill_paths if path.is_dir()]
 
     @property
     def user_agents_dirs(self) -> list[Path]:
