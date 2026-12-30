@@ -33,7 +33,8 @@ def test_is_persistence_level() -> None:
 
 def test_append_persistence_levels_appends_once() -> None:
     """The picker list gets the persistence levels after the model's own, without
-    duplicates even when called twice."""
+    duplicates even when called twice.
+    """
     once = append_persistence_levels(["low", "high"])
     twice = append_persistence_levels(once)
     assert once == ["low", "high", "persistent", "persistent-freehand"]
@@ -65,7 +66,8 @@ def test_persistence_effort_for_resolution_order(
 
 def test_persistence_effort_for_clamps_to_model_levels() -> None:
     """A requested or stored effort the model rejects falls back to one it
-    accepts: its configured thinking first, then high/max/low, then first."""
+    accepts: its configured thinking first, then high/max/low, then first.
+    """
     # 'medium' unsupported on a low/high/max model with thinking='high'.
     assert (
         persistence_effort_for(
