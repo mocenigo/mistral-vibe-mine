@@ -80,6 +80,43 @@ Both levels behave identically apart from their prompt and default effort:
   the turn ends; the title keeps showing the running turn's model until then,
   and the new effort applies from the next turn.
 
+### Subagent coordination
+
+While a persistent session is active, the main agent classifies each direct
+subagent as working/starting, complete with accepted output, output pending,
+idle incomplete, or a special state: failed, interrupted, deleting,
+tombstone, missing, unknown, orphaned, or status-read failure. Checks run on
+notifications, wait timeouts, phase boundaries, before recovery, and before
+turn end rather than through tight polling.
+
+The session scratchpad's `plan.md` is the per-child registry; the todo list
+tracks coarse phases only. Each assignment records its stable ID, root
+session, child attempt, deliverable, mechanical acceptance check, result
+state, outcome generation when known, and inherited recovery budget. Each
+child keeps `progress.md` in its own scratchpad with touched paths, done and
+pending work, and deliverable location. Status, continuation, and revision
+messages tell the child to restate delivered results rather than redo them,
+or continue from `progress.md` and return the deliverable.
+
+Recovery is bounded. Idle alone never justifies respawning: the parent waits
+once, records an unknown outcome, and sends one status/restate request.
+Running children are awaited. Interruption requires positive evidence or an
+exhausted wait budget, and replacement requires a terminal state, an outcome
+read, and an acceptance check against the workspace. Each assignment allows
+at most three child-directed actions, inherited by replacements, and at most
+one action per child path and outcome generation. Only tool timeouts and
+transient network failures are retryable by default; sandbox or policy
+refusals are not.
+
+Before turn end, unresolved assignments get bounded 60-second wait slices,
+ten by default. At the cap, children keep running, the parent records a
+parked state, and reports the last state, error, budget, and next action.
+
+This is best-effort coordination while the main agent is active. It is not a
+hard watchdog and does not guarantee unattended recovery after the parent
+stops. Because prompts lead the protocol, its effectiveness depends on model
+behavior rather than a deterministic runtime guarantee.
+
 ## Non-blocking questions
 
 Every thinking level can use `ask_user_question_async`. The call returns
