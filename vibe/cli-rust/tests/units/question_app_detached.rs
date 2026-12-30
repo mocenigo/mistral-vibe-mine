@@ -95,7 +95,7 @@ fn a_resolution_from_another_client_drops_the_detached_question() {
         "state": {"status": "answered"},
     });
 
-    question_app::on_history_entry_updated(&mut app, Some(&resolved));
+    question_app::on_history_entry_updated(&mut app, Some(&resolved), &Value::Null);
 
     assert_eq!(app.question_app.pending_detached.len(), 1);
     assert_eq!(
@@ -106,8 +106,9 @@ fn a_resolution_from_another_client_drops_the_detached_question() {
 }
 
 #[test]
-fn a_history_echo_does_not_dismiss_a_blocking_question() {
+fn a_history_echo_from_before_the_first_ask_does_not_dismiss_a_blocking_question() {
     let mut app = app();
+    app.set_session_id("root".into());
     assert!(question_app::on_callback_call(
         &mut app,
         &call("blocking", "blocking")
@@ -120,8 +121,9 @@ fn a_history_echo_does_not_dismiss_a_blocking_question() {
         "detail": {"kind": "user_input"},
         "state": {"status": "answered"},
     });
+    let params = json!({"sessionId": "root", "eventId": 0});
 
-    question_app::on_history_entry_updated(&mut app, Some(&resolved));
+    question_app::on_history_entry_updated(&mut app, Some(&resolved), &params);
 
     assert!(app.question_app.open);
     assert_eq!(app.question_app.questions[0].question, "blocking");

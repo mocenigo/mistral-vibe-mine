@@ -53,6 +53,12 @@ fn gates_need_the_flag_the_build_terminals_and_no_override() {
     ] {
         assert_eq!(gate(&[build, (name, "x")], true, true), Err("override"));
     }
+    let bin = ("VIBE_APP_SERVER_BIN", "x");
+    assert_eq!(gate(&[build, bin], true, true), Ok("3.2.0+r.abc".into()));
+    assert_eq!(
+        gate(&[build, bin, ("VIBEX_MODE", "1")], true, true),
+        Err("override")
+    );
     assert_eq!(
         gate(&[build, ("VIBE_EXTERNAL_HARNESS", "1")], true, true),
         Err("external_harness")
@@ -273,6 +279,8 @@ fn fallback_line_and_event_properties() {
     assert_eq!(properties["status"], "error");
     assert_eq!(properties["outcome"], "fallback");
     assert_eq!(properties["reason"], "refused");
+    assert!(properties["error_type"].is_null());
+    assert!(properties["os_error_code"].is_null());
     assert_eq!(properties["wait_ms"], 12);
     assert!(properties["working_sessions"].is_null());
 
@@ -296,6 +304,7 @@ fn hello_refusals_report_a_closed_set_of_reasons() {
     assert_eq!(code("build_mismatch"), "build_mismatch");
     assert_eq!(code("overloaded"), "overloaded");
     assert_eq!(code("check_failed"), "check_failed");
+    assert_eq!(code("check_timed_out"), "check_timed_out");
     assert_eq!(code("something /secret/path"), "not_allowed");
 }
 
@@ -304,6 +313,15 @@ fn a_check_that_failed_says_so_rather_than_refusing_this_cli() {
     assert_eq!(
         FallbackReason::HelloRefused("check_failed".into()).line(),
         "Using a private app server: the shared app server failed while checking this CLI (see \
+         vibe.log)."
+    );
+}
+
+#[test]
+fn a_check_that_timed_out_says_so_rather_than_refusing_this_cli() {
+    assert_eq!(
+        FallbackReason::HelloRefused("check_timed_out".into()).line(),
+        "Using a private app server: the shared app server took too long to check this CLI (see \
          vibe.log)."
     );
 }

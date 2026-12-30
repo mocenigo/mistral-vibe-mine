@@ -34,6 +34,7 @@ from vibe.utils.session_environment import environ_snapshot
 # names the file under the layer's label (see ``_layer_label``).
 CHECKED_LAYERS: Mapping[str, str] = {
     "user-toml": "your config.toml",
+    "vibex-toml": "your config_vibex.toml",
     "user-fragments-toml": "your config.d",
     "user-supplied": "the supplied user config",
     "project-toml": "the project's .vibe/config.toml",

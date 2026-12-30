@@ -264,6 +264,15 @@ def test_notice_names_the_layer_and_caps_the_list() -> None:
     assert "and 2 more" in message
 
 
+def test_the_vibex_overlay_is_checked_and_named() -> None:
+    issues = find_unused_keys(VibeConfigSchema, [("vibex-toml", {"actiev_model": "x"})])
+
+    [message] = notice(issues)
+
+    assert message.startswith("Settings in your config_vibex.toml that Vibe ignores")
+    assert "did you mean `active_model`" in message
+
+
 def test_a_config_d_fragment_is_checked_and_named_by_its_file() -> None:
     issues = find_unused_keys(
         VibeConfigSchema,

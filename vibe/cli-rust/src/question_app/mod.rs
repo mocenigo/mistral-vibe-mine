@@ -9,7 +9,10 @@ mod other;
 pub use answers::{apply_event, cancel, dismiss, select, submit_other, toggle_focused, Event};
 pub use cursor::answered_option;
 pub use detached::{show_oldest, show_oldest_key};
-pub use ended::{dismiss_sessions, on_child_updated, on_history_entry_updated};
+pub use ended::{
+    dismiss_sessions, note_event, on_child_session_updated, on_child_updated,
+    on_history_entry_updated, reconcile_children, reconcile_snapshot,
+};
 pub use other::{
     discard_other_edit, edit_other, handle_other_key, holds_answer, on_other_row, other_caret_at,
     other_editing, other_locked, other_typing, paste_other, OtherField,
@@ -174,6 +177,7 @@ pub fn on_callback_call(app: &mut App, params: &Value) -> bool {
         app.view.loading.begin_action_required(title);
         app.question_app.title = Some(title.to_owned());
     }
+    ended::note_asked(app, &source, None);
     app.question_app.pending.push_back((source, request));
     show_pending(app);
     true

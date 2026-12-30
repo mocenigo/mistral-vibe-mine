@@ -61,10 +61,16 @@ def vibex_effort_for(
     the stored override, then the level's default — clamped to the model's
     own levels, so an unsupported effort can never 400 a later call.
     """
-    effort = (requested if requested is not None else stored) or VIBEX_LEVEL_DEFAULT_EFFORTS[level]
+    effort = (
+        requested if requested is not None else stored
+    ) or VIBEX_LEVEL_DEFAULT_EFFORTS[level]
     if model_levels and effort not in model_levels:
         effort = next(
-            (candidate for candidate in (model_thinking, "high", "max", "low") if candidate in model_levels),
+            (
+                candidate
+                for candidate in (model_thinking, "high", "max", "low")
+                if candidate in model_levels
+            ),
             model_levels[0],
         )
     return effort

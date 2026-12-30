@@ -60,6 +60,32 @@ def test_bundled_binary_execs_with_app_server_bin(
     assert "VIBE_APP_SERVER_CMD" not in env
 
 
+def test_bundled_vibex_mode_keeps_the_wrapper_app_server_cmd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bundled = tmp_path / "_bin" / "vibe-rs"
+    bundled.parent.mkdir(parents=True)
+    bundled.touch()
+    console_script = tmp_path / "venv" / "bin" / "vibex"
+    console_script.parent.mkdir(parents=True)
+
+    monkeypatch.setattr(launcher, "_BUNDLED_BIN", bundled)
+    monkeypatch.setattr("sys.argv", [str(console_script)])
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setenv("VIBEX_MODE", "1")
+    monkeypatch.setenv("VIBE_APP_SERVER_CMD", "/stale/vibex-app-server")
+    calls = _capture_execvpe(monkeypatch)
+
+    launcher.exec_rust_cli(["--version"])
+
+    (call,) = calls
+    env = call["env"]
+    assert isinstance(env, dict)
+    assert env["VIBE_APP_SERVER_CMD"] == "/stale/vibex-app-server"
+    assert "VIBE_APP_SERVER_BIN" not in env
+    assert "VIBE_APP_SERVER_CWD" not in env
+
+
 def test_app_server_cmd_runs_the_bundled_binary_against_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -275,7 +301,9 @@ def test_main_passes_argv_to_rust_untouched(
 ) -> None:
     monkeypatch.setattr("sys.argv", ["vibe", *args])
     called_with: list[list[str]] = []
-    monkeypatch.setattr(launcher, "exec_rust_cli", called_with.append)
+    monkeypatch.setattr(
+        launcher, "exec_rust_cli", lambda argv, **_: called_with.append(argv)
+    )
 
     launcher.main()
 

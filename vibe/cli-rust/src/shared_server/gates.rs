@@ -6,12 +6,8 @@ use crate::terminal_detect::EnvSource;
 pub const BUILD_ENV: &str = "VIBE_APP_SERVER_BUILD";
 
 /// Overrides that keep a private server even when the launcher was bypassed.
-/// Mirrors the Python launcher's `_MANUAL_OVERRIDES`: a manually set
-/// `VIBE_APP_SERVER_BIN` (with its build pair) must also pin a private
-/// server, or the fallback could spawn a custom binary against a shared one.
-const OVERRIDES: [&str; 4] = [
+const OVERRIDES: [&str; 3] = [
     "VIBE_APP_SERVER_CMD",
-    "VIBE_APP_SERVER_BIN",
     "VIBE_REPLAY_BIN",
     "VIBE_REPLAY_FIXTURE",
 ];
@@ -39,6 +35,10 @@ pub fn shared_build(inputs: &GateInputs) -> Result<String, &'static str> {
     if OVERRIDES.iter().any(|name| env.present(name)) {
         return Err("override");
     }
+    // Vibex also pins a manually selected backend to a private server.
+    if env.get("VIBEX_MODE").as_deref() == Some("1") && env.present("VIBE_APP_SERVER_BIN") {
+        return Err("override");
+    }
     if env.get("VIBE_EXTERNAL_HARNESS").as_deref() == Some("1") {
         return Err("external_harness");
     }
@@ -56,7 +56,7 @@ pub fn shared_build_from_process(stdin_tty: bool) -> Result<String, &'static str
     let env = crate::terminal_detect::Env;
     let requested = crate::utils::startup_cache::shared_app_server_requested(
         &env,
-        crate::utils::startup_cache::SharedAppServerFlag::load(),
+        crate::utils::startup_cache::SharedAppServerFlag::load_for(&env),
     );
     let build = shared_build(&GateInputs {
         env: &env,

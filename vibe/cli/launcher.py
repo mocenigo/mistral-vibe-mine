@@ -29,6 +29,7 @@ def _app_server_script_for(invocation: str) -> str:
         return f"vibex-app-server{suffix}"
     return _APP_SERVER_SCRIPT
 
+
 # vibe/
 #   _bin/                <-- Exists if the Rust CLI is bundled in the wheel.
 #     vibe-rs(.exe)
@@ -192,13 +193,13 @@ def _rust_cli_binary() -> Path:
 def _app_server_env(
     env: dict[str, str], app_server_cmd: list[str] | None, *, bundled: bool
 ) -> dict[str, str]:
-    # A pre-set VIBE_APP_SERVER_CMD (e.g. from the vibex wrapper) takes
-    # precedence — it forces a private server via the Rust gates' override.
-    if app_server_cmd is None and env.get("VIBE_APP_SERVER_CMD"):
-        return {"VIBE_APP_SERVER_CMD": env["VIBE_APP_SERVER_CMD"]}
     if app_server_cmd is not None:
         return {"VIBE_APP_SERVER_CMD": shlex.join(app_server_cmd)}
     if bundled:
+        # The vibex wrapper's pre-set VIBE_APP_SERVER_CMD wins so it can force
+        # its own private server; plain vibe drops stale parent values.
+        if env.get("VIBEX_MODE") and env.get("VIBE_APP_SERVER_CMD"):
+            return {"VIBE_APP_SERVER_CMD": env["VIBE_APP_SERVER_CMD"]}
         # Wheel install: point the Rust client at the installed app server.
         # Use vibex-app-server when invoked as vibex for clear process lists.
         invocation = Path(sys.argv[0]).name if sys.argv and sys.argv[0] else ""
@@ -239,8 +240,9 @@ def _shared_build_env(env: dict[str, str], *, bundled: bool) -> dict[str, str]:
 
 def _flag_may_be_on(env: dict[str, str]) -> bool:
     """The variable, or the startup cache `vibe-rs` decides from, may turn
-    the shared server on. `vibe-rs` applies the real precedence; a wrong yes
-    here only costs the hash.
+    the shared server on: for any account the cache keeps, as only `vibe-rs`
+    knows which one this launch uses. `vibe-rs` applies the real precedence;
+    a wrong yes here only costs the hash.
     """
     if env.get(_FLAG_ENV, "").lower() in _TRUE:
         return True
@@ -252,10 +254,12 @@ def _flag_may_be_on(env: dict[str, str]) -> bool:
         return False
     key = b'"sharedAppServer"'
     start = cache.find(key)
-    if start < 0:
-        return False
-    rest = cache[start + len(key) :].lstrip()
-    return rest.startswith(b":") and rest[1:].lstrip().startswith(b"true")
+    while start >= 0:
+        rest = cache[start + len(key) :].lstrip()
+        if rest.startswith(b":") and rest[1:].lstrip().startswith(b"true"):
+            return True
+        start = cache.find(key, start + len(key))
+    return False
 
 
 def _build_release() -> None:

@@ -13,6 +13,7 @@ pub fn enqueue(app: &mut App, source: QuestionSource, request: UserQuestionReque
         tracing::debug!("non-blocking question backlog full; deferring callback delivery");
         return false;
     }
+    super::ended::note_asked(app, &source, None);
     app.question_app
         .pending_detached
         .push_back((source, request));
