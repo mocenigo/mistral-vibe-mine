@@ -252,7 +252,17 @@ VIBE_TOOL_GROUP = "vibe"
 
 USER_QUESTION_GROUP = "ui"
 USER_QUESTION = f"{USER_QUESTION_GROUP}.ask_user_question"
-"""The tool that asks the user a question, which a client answers."""
+"""The blocking tool that asks the user a question, which a client answers."""
+
+USER_QUESTION_ASYNC = f"{USER_QUESTION_GROUP}.ask_user_question_async"
+"""The non-blocking question tool; its answer arrives in a later user turn."""
+
+USER_QUESTION_TOOLS = frozenset({USER_QUESTION, USER_QUESTION_ASYNC})
+
+
+def is_user_question_tool(name: str) -> bool:
+    return name in USER_QUESTION_TOOLS
+
 
 TODO_TOOL_NAME = "todo"
 
@@ -1249,7 +1259,9 @@ __all__ = [
     "LEGACY_WEB_SEARCH_TOOL_NAME",
     "TODO_TOOL_NAME",
     "USER_QUESTION",
+    "USER_QUESTION_ASYNC",
     "USER_QUESTION_GROUP",
+    "USER_QUESTION_TOOLS",
     "VIBE_PROVIDED_TOOL_MODES",
     "VIBE_PROVIDED_TOOL_NAMES",
     "VIBE_TOOL_GROUP",
@@ -1259,6 +1271,7 @@ __all__ = [
     "effective_web_search_permission",
     "has_explicit_web_search_config",
     "has_explicit_web_search_permission",
+    "is_user_question_tool",
     "resolved_max_todos",
     "resolved_web_fetch_config",
     "vibe_tool_groups",

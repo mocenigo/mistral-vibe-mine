@@ -2520,7 +2520,14 @@ class HarnessProcess:
             local_tool_policy,
         )
         from vibe.core.tools.builtins.ask_user_question import AskUserQuestion
-        from vibe.questions import UserQuestionRequest, UserQuestionResult
+        from vibe.core.tools.builtins.ask_user_question_async import (
+            AskUserQuestionAsync,
+        )
+        from vibe.questions import (
+            UserQuestionAsyncResult,
+            UserQuestionRequest,
+            UserQuestionResult,
+        )
 
         # A rebuild for a live session adopts the previous context's slot
         # (``CompletionBudgetSlot.adopt``); derivations after the adopt read the
@@ -3399,6 +3406,30 @@ class HarnessProcess:
                 if smart_approve and smart_approve_in_app_server
                 else None
             )
+            ui_tools: list[RustProvidedToolDefinition] = []
+            if "ask_user_question" in available_tools:
+                ui_tools.append(
+                    RustProvidedToolDefinition(
+                        name="ask_user_question",
+                        description=AskUserQuestion.get_full_description(),
+                        input_schema=UserQuestionRequest.model_json_schema(),
+                        output_schema=UserQuestionResult.model_json_schema(),
+                        exposure="direct",
+                    )
+                )
+            if "ask_user_question_async" in available_tools:
+                ui_tools.append(
+                    RustProvidedToolDefinition(
+                        name="ask_user_question_async",
+                        description=AskUserQuestionAsync.get_full_description(),
+                        input_schema=UserQuestionRequest.model_json_schema(),
+                        output_schema={
+                            **UserQuestionAsyncResult.model_json_schema(),
+                            "x-callback-mode": "detached",
+                        },
+                        exposure="direct",
+                    )
+                )
             app_server_tool_groups: tuple[RustToolGroupDefinition, ...] = (
                 (
                     *(
@@ -3406,18 +3437,10 @@ class HarnessProcess:
                             RustToolGroupDefinition(
                                 name="ui",
                                 description="Interactive user interface tools",
-                                tools=[
-                                    RustProvidedToolDefinition(
-                                        name="ask_user_question",
-                                        description=AskUserQuestion.get_full_description(),
-                                        input_schema=UserQuestionRequest.model_json_schema(),
-                                        output_schema=UserQuestionResult.model_json_schema(),
-                                        exposure="direct",
-                                    )
-                                ],
+                                tools=ui_tools,
                             ),
                         )
-                        if "ask_user_question" in available_tools
+                        if ui_tools
                         else ()
                     ),
                     *own_groups,

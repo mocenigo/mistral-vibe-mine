@@ -68,7 +68,10 @@ _NEVER_GATED_BUILTINS = PROCESS_UNGATED_BUILTINS | frozenset({
 
 # Asking the user is the escalation channel itself: gating it would open an
 # approval just to ask a question.
-_NEVER_GATED_PROVIDED = frozenset({"ui.ask_user_question"})
+_NEVER_GATED_PROVIDED = frozenset({
+    "ui.ask_user_question",
+    "ui.ask_user_question_async",
+})
 
 
 TOOL_NAME_ALIASES: Mapping[str, str] = {

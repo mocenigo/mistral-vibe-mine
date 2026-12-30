@@ -1239,6 +1239,7 @@ def _callback_entry(
     footer_note: str | None,
     callback_id: str,
     session_id: str | None = None,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     return _entry(
         "callback",
@@ -1249,6 +1250,7 @@ def _callback_entry(
         title="User input required",
         detail={
             "kind": "user_input",
+            **({"mode": mode} if mode is not None else {}),
             "request": {"questions": questions, "footerNote": footer_note},
             "relatedEntryId": None,
         },
@@ -1262,9 +1264,12 @@ def ask_user_question_added(
     footer_note: str | None = None,
     callback_id: str = "callback-ask_user_question",
     session_id: str | None = None,
+    mode: str | None = None,
 ) -> AppServerEvent:
     """Build the callback history entry the projector broadcasts alongside the call."""
-    return _added(_callback_entry(questions, footer_note, callback_id, session_id))
+    return _added(
+        _callback_entry(questions, footer_note, callback_id, session_id, mode)
+    )
 
 
 def ask_user_question_answered(
@@ -1297,9 +1302,10 @@ def ask_user_question(
     callback_id: str = "callback-ask_user_question",
     request_id: int = 9001,
     session_id: str | None = None,
+    mode: str | None = None,
 ) -> AppServerEvent:
     """Build the server-to-client `callback/call` an `ask_user_question` tool opens."""
-    entry = _callback_entry(questions, footer_note, callback_id, session_id)
+    entry = _callback_entry(questions, footer_note, callback_id, session_id, mode)
     event = _event("callback/call", {"callback": entry})
     event["id"] = request_id
     return event

@@ -220,6 +220,7 @@ from mistralai_vibe_local_harness.vibe._recovery_attempts import (
 from mistralai_vibe_local_harness.vibe._request_origin import RequestInForce
 from mistralai_vibe_local_harness.vibe._route_profile import default_model_facts
 from mistralai_vibe_local_harness.vibe._runtime import (
+    USER_QUESTION_ASYNC_TOOL,
     USER_QUESTION_GROUP,
     USER_QUESTION_TOOL,
     DurableSessionRuntime,
@@ -5017,6 +5018,9 @@ class UnifiedHarnessSessionBackendHost:  # noqa: PLR0904 - implements the app-se
                 else ()
             ),
         )
+        pending_events.extend(
+            client_tools.restore_detached(stored.runtime_state.callbacks)
+        )
         identity = stored.runtime_state.identity
         if isinstance(identity, SubagentSessionIdentity) and inherits_client_tools:
             client_tools.inherited = partial(
@@ -8138,7 +8142,8 @@ class _ProvidedToolGroup:
 
 # A child has no human: it puts its question in its result, and its parent answers it.
 _ROOT_ONLY_USER_INPUT_ROUTES = frozenset({
-    f"{USER_QUESTION_GROUP}.{USER_QUESTION_TOOL}"
+    f"{USER_QUESTION_GROUP}.{USER_QUESTION_TOOL}",
+    f"{USER_QUESTION_GROUP}.{USER_QUESTION_ASYNC_TOOL}",
 })
 
 
@@ -8469,6 +8474,13 @@ def _asks_user_question(action: RustProvidedToolCallAction) -> bool:
     )
 
 
+def _is_user_question(action: RustProvidedToolCallAction) -> bool:
+    return action.call.group_name == USER_QUESTION_GROUP and action.call.tool_name in {
+        USER_QUESTION_TOOL,
+        USER_QUESTION_ASYNC_TOOL,
+    }
+
+
 def _client_answers(
     client_tools: SessionClientTools,
     action: RustProvidedToolCallAction,
@@ -8481,7 +8493,7 @@ def _client_answers(
     group: a Turn can resume before the client's declaration is written.
     """
     return client_tools.serves(action.call.group_name) or (
-        _declares_client_tools(config) and _asks_user_question(action)
+        _declares_client_tools(config) and _is_user_question(action)
     )
 
 

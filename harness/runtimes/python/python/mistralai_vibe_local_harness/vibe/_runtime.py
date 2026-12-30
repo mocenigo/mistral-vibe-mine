@@ -7828,9 +7828,12 @@ def _requests_user_question(request: JsonValue) -> bool:
 
 USER_QUESTION_GROUP = "ui"
 USER_QUESTION_TOOL = "ask_user_question"
+USER_QUESTION_ASYNC_TOOL = "ask_user_question_async"
 
 
 def _is_user_question(group_name: object, tool_name: object) -> bool:
+    # Async questions recover through declared client tools and restore_detached,
+    # not the stored user_input machinery used here.
     return group_name == USER_QUESTION_GROUP and tool_name == USER_QUESTION_TOOL
 
 
@@ -8214,6 +8217,7 @@ def _sha256_request(value: JsonValue) -> str:
 
 
 __all__ = [
+    "USER_QUESTION_ASYNC_TOOL",
     "USER_QUESTION_GROUP",
     "USER_QUESTION_TOOL",
     "ActionExecutor",

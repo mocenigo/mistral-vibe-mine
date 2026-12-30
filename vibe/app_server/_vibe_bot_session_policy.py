@@ -22,7 +22,7 @@ MAX_BOT_WAITING_SUMMARY_CHARS: Final = 1000
 # Its `LOCAL_APPROVAL_TOOL_MAX_LENGTH`: a longer name goes unsaid, so the bot
 # matches no rule to it and tells the wait.
 MAX_BOT_TOOL_CHARS: Final = 256
-_OFF_IN_BOT_SESSIONS: Final = ("ask_user_question",)
+_OFF_IN_BOT_SESSIONS: Final = ("ask_user_question", "ask_user_question_async")
 
 
 def is_vibe_bot_sender(session_id: str) -> bool:

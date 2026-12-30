@@ -19,7 +19,8 @@ so a client that kept the callback answers it as before.
 """
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 import json
 import logging
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
         CallbackResult,
         ToolDefinition,
     )
+    from mistralai_vibe_local_harness.vibe._storage import RuntimeCallbackV1
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,13 @@ DEFAULT_NAMESPACE = "client"
 CLIENT_TOOL_CALLBACK_OPENED = "client_tool_callback_opened"
 CLIENT_TOOL_CALLBACK_RESOLVED = "client_tool_callback_resolved"
 """Runtime events the Session API transport turns into callback events."""
+
+DETACHED_CALLBACK_KIND = "client_tool_detached"
+"""The durable-store kind of a callback whose tool call already returned."""
+
+DETACHED_MODE_KEY = "x-callback-mode"
+DETACHED_MODE = "detached"
+"""Output-schema marker selecting a detached client-tool callback."""
 
 DEFAULT_TOOL_ERROR_MESSAGE = "Tool returned an error"
 
@@ -81,6 +90,12 @@ _EXPOSURE: Mapping[
 
 type ClientToolEventSink = Callable[[JsonObject], None]
 """Publishes a Runtime event on the Session's stream."""
+
+type DetachedCallbackRegistrar = Callable[[str, JsonObject], Awaitable[None]]
+"""Durably registers a detached callback before it becomes visible."""
+
+type DetachedCallbackResolver = Callable[[str, JsonValue, bool], Awaitable[bool]]
+"""Durably resolves a detached callback, returning whether the result was taken."""
 
 
 class ClientToolsRejectedError(ValueError):
@@ -170,7 +185,9 @@ _ANSWERED_KEPT = 1_000
 @dataclass(slots=True)
 class _OpenCall:
     callback: JsonObject
-    answer: asyncio.Future["CallbackResult"]
+    # Detached calls have returned already, so they need no answer future.
+    answer: asyncio.Future["CallbackResult"] | None
+    detached: bool = False
 
 
 @dataclass(slots=True)
@@ -190,6 +207,8 @@ class SessionClientTools:
     session_id: str
     groups: tuple[RustToolGroupDefinition, ...] = ()
     sink: ClientToolEventSink | None = None
+    detached_register: DetachedCallbackRegistrar | None = None
+    detached_resolve: DetachedCallbackResolver | None = None
     own_tool_groups: Callable[[], Sequence[RustToolGroupDefinition]] | None = None
     inherited: Callable[[], tuple[RustToolGroupDefinition, ...] | None] = _no_root
     # The names of the Session's MCP and connector groups now. A namespace keeps
@@ -197,9 +216,11 @@ class SessionClientTools:
     # under a declared name is left out with a notice.
     integration_group_names: Callable[[], frozenset[str]] = _no_names
     _open: dict[str, _OpenCall] = field(default_factory=dict)
+    _answer_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Callbacks an answer settled, latest last: a repeated answer is taken
-    # without effect, so a client can safely retry ``callback/result``.
-    _answered: dict[str, None] = field(default_factory=dict)
+    # without effect, so a client can safely retry ``callback/result``. The
+    # value records whether the callback was detached, for conflict checks.
+    _answered: dict[str, bool] = field(default_factory=dict)
     _clashes_noticed: frozenset[str] = frozenset()
     # The plugin groups the configuration Core holds leaves out under a declared
     # name, by plugin and group name (``withhold``): a declaration that drops the
@@ -359,18 +380,66 @@ class SessionClientTools:
             if group.name in names
         }
 
+    def restore_detached(
+        self, callbacks: Sequence["RuntimeCallbackV1"]
+    ) -> list[JsonObject]:
+        """Restore pending detached calls and return their opened events."""
+        from mistralai_vibe_local_harness.session_api.app_server.session.models import (
+            ClientToolCallback,
+        )
+
+        opened: list[JsonObject] = []
+        for stored in callbacks:
+            if stored.kind != DETACHED_CALLBACK_KIND or stored.state != "pending":
+                continue
+            try:
+                callback = ClientToolCallback.model_validate(stored.routing)
+            except ValidationError as invalid:
+                logger.warning(
+                    "Ignoring an unreadable detached callback",
+                    extra={"session_id": self.session_id, "error": str(invalid)},
+                )
+                continue
+            if callback.id != stored.callback_id or not callback.detached:
+                logger.warning(
+                    "Ignoring a detached callback with inconsistent identity",
+                    extra={
+                        "session_id": self.session_id,
+                        "callback_id": stored.callback_id,
+                    },
+                )
+                continue
+            if callback.id in self._open:
+                continue
+            raw = dict(stored.routing)
+            self._open[callback.id] = _OpenCall(raw, None, detached=True)
+            opened.append({"type": CLIENT_TOOL_CALLBACK_OPENED, "callback": raw})
+        return opened
+
     def open_callbacks(self) -> list[JsonObject]:
         """The callbacks waiting for an answer, oldest first."""
         return [call.callback for call in self._open.values()]
 
+    def _is_detached(self, action: RustProvidedToolCallAction) -> bool:
+        return any(
+            group.name == action.call.group_name
+            and any(
+                tool.name == action.call.tool_name
+                and isinstance(tool.output_schema, dict)
+                and tool.output_schema.get(DETACHED_MODE_KEY) == DETACHED_MODE
+                for tool in group.tools
+            )
+            for group in self.groups
+        )
+
     async def call(
         self, action: RustProvidedToolCallAction
     ) -> RustToolSucceededEvent | RustToolFailedEvent:
-        """Open the call's callback and wait for the client's answer.
+        """Open the call's callback and wait, unless its schema marks it detached.
 
-        Cancelled with its Turn, the callback closes as cancelled, unless the
-        client's answer was already taken: it then closes as answered, as the
-        client was told, and the Turn's cancellation goes on.
+        A detached call durably registers its callback, publishes it, and returns
+        a pending result immediately. Blocking calls keep the cancellation and
+        answer behavior below unchanged.
         """
         sink = self.sink
         if sink is None:
@@ -379,6 +448,7 @@ class SessionClientTools:
                 "client_tool_unavailable",
                 "No Session API client serves this Session's declared tools",
             )
+        detached = self._is_detached(action)
         callback_id = client_tool_callback_id(action.action_id)
         callback: JsonObject = {
             "kind": "client_tool",
@@ -387,17 +457,44 @@ class SessionClientTools:
             "toolCallId": action.call_id,
             "name": f"{action.call.group_name}.{action.call.tool_name}",
             "input": dict(action.call.arguments),
+            **({"detached": True} if detached else {}),
         }
-        answer: asyncio.Future[CallbackResult] = (
-            asyncio.get_running_loop().create_future()
-        )
-        self._open[callback_id] = _OpenCall(callback, answer)
+        if detached:
+            existing = self._open.get(callback_id)
+            if existing is not None:
+                if existing.detached and existing.callback == callback:
+                    return _detached_tool_event(action, callback_id)
+                return _failed(
+                    action,
+                    "client_tool_callback_conflict",
+                    "Callback ID is already open with different routing",
+                )
+        answer = None if detached else asyncio.get_running_loop().create_future()
+        if detached:
+            if self.detached_register is None:
+                return _failed(
+                    action,
+                    "client_tool_unavailable",
+                    "No durable detached-callback register serves this Session",
+                )
+            try:
+                await self.detached_register(callback_id, callback)
+            except BaseException:
+                await self._abandon_detached(callback_id)
+                raise
+        self._open[callback_id] = _OpenCall(callback, answer, detached)
         try:
             sink({"type": CLIENT_TOOL_CALLBACK_OPENED, "callback": callback})
         except BaseException:
-            # Never announced: no reader may list it, nor a client answer it.
-            self._open.pop(callback_id, None)
+            if detached:
+                await self._abandon_detached(callback_id)
+            else:
+                # Never announced: no reader may list it, nor a client answer it.
+                self._open.pop(callback_id, None)
             raise
+        if detached:
+            return _detached_tool_event(action, callback_id)
+        assert answer is not None
         try:
             result = await answer
         except asyncio.CancelledError:
@@ -411,26 +508,83 @@ class SessionClientTools:
         self._resolve(callback_id, action.turn_id, _outcome(result))
         return _tool_event(action, result)
 
+    async def _abandon_detached(self, callback_id: str) -> None:
+        async with self._answer_lock:
+            self._open.pop(callback_id, None)
+            if self.detached_resolve is None:
+                return
+            with suppress(Exception):
+                await self.detached_resolve(
+                    callback_id,
+                    {
+                        "callbackId": callback_id,
+                        "error": {
+                            "code": "callback_delivery_failed",
+                            "message": "Callback delivery failed",
+                        },
+                    },
+                    True,
+                )
+
     def answer(self, result: "CallbackResult") -> bool:
-        """Settle an open call with the client's answer.
+        """Settle a blocking call with the client's answer.
 
         A later answer to a call an answer settled is taken without effect.
-        Returns False when no call has this callback ID, or its call was
-        cancelled instead.
+        Returns False when no call has this callback ID, its call was
+        cancelled, or the call is detached and requires ``answer_async``.
         """
         call = self._open.get(result.callback_id)
-        if call is None or call.answer.done():
+        if call is not None and call.detached:
+            return False
+        if call is None:
+            return result.callback_id in self._answered
+        assert call.answer is not None
+        if call.answer.done():
             return result.callback_id in self._answered
         call.answer.set_result(result)
-        self._answered[result.callback_id] = None
-        while len(self._answered) > _ANSWERED_KEPT:
-            del self._answered[next(iter(self._answered))]
+        self._remember_answer(result.callback_id)
         # Resolved now rather than when the call resumes, so the bookmark that
         # ``callback/result`` replies with already covers the resolve event.
         self._resolve(
             result.callback_id, str(call.callback["turnId"]), _outcome(result)
         )
         return True
+
+    async def answer_async(self, result: "CallbackResult") -> bool:
+        """Settle a call, durably first when its callback is detached."""
+        async with self._answer_lock:
+            call = self._open.get(result.callback_id)
+            if call is not None and not call.detached:
+                return self.answer(result)
+            if self.detached_resolve is None:
+                return False if call is not None else self.answer(result)
+            serialized = result.model_dump(
+                mode="json", by_alias=True, exclude_none=True
+            )
+            recorded = await self.detached_resolve(
+                result.callback_id, serialized, result.error is not None
+            )
+            if not recorded:
+                if (call is not None and call.detached) or self._answered.get(
+                    result.callback_id, False
+                ):
+                    return False
+                return self.answer(result)
+            self._remember_answer(result.callback_id, detached=True)
+            if call is not None:
+                if call.answer is not None:
+                    call.answer.set_result(result)
+                self._resolve(
+                    result.callback_id,
+                    str(call.callback["turnId"]),
+                    _outcome(result, include_output=True),
+                )
+            return True
+
+    def _remember_answer(self, callback_id: str, *, detached: bool = False) -> None:
+        self._answered[callback_id] = detached
+        while len(self._answered) > _ANSWERED_KEPT:
+            del self._answered[next(iter(self._answered))]
 
     def _resolve(self, callback_id: str, turn_id: str, outcome: JsonObject) -> None:
         if self._open.pop(callback_id, None) is None or self.sink is None:
@@ -460,13 +614,33 @@ def _with_tool_groups(
     return capabilities.model_copy(update={"tool_groups": groups}, deep=True)
 
 
-def _outcome(result: "CallbackResult") -> JsonObject:
+def _outcome(result: "CallbackResult", *, include_output: bool = False) -> JsonObject:
     if result.error is None:
-        return {"outcome": "answered"}
+        outcome: JsonObject = {"outcome": "answered"}
+        if include_output:
+            outcome["output"] = result.output
+        return outcome
     return {
         "outcome": "failed",
         "error": result.error.model_dump(mode="json", by_alias=True, exclude_none=True),
     }
+
+
+def _detached_tool_event(
+    action: RustProvidedToolCallAction, callback_id: str
+) -> RustToolSucceededEvent | RustToolFailedEvent:
+    from mistralai_vibe_local_harness.session_api.app_server.session.models import (
+        CallbackResult,
+        TextContentBlock,
+    )
+
+    output: JsonObject = {"accepted": True, "callbackId": callback_id, "pending": True}
+    result = CallbackResult(
+        callback_id=callback_id,
+        output=output,
+        content=[TextContentBlock(text=_model_json_text(output))],
+    )
+    return _tool_event(action, result)
 
 
 def _tool_event(
@@ -568,6 +742,9 @@ __all__ = [
     "CLIENT_TOOL_CALLBACK_RESOLVED",
     "DECLARED_TOOLS_LEFT_OUT",
     "DEFAULT_NAMESPACE",
+    "DETACHED_CALLBACK_KIND",
+    "DETACHED_MODE",
+    "DETACHED_MODE_KEY",
     "ClientToolEventSink",
     "ClientToolsRejectedError",
     "SessionClientTools",

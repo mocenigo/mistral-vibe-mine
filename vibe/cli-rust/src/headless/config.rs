@@ -54,7 +54,7 @@ pub fn build_disabled_tools(explicit: &[String]) -> Vec<String> {
     let mut tools = explicit.to_vec();
     // A headless run has no one to answer a question, and no scheduler for
     // `cron` to hand its jobs to.
-    for &t in &["ask_user_question", "cron"] {
+    for &t in &["ask_user_question", "ask_user_question_async", "cron"] {
         if !tools.iter().any(|x| x == t) {
             tools.push(t.to_owned());
         }

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import logging
 from pathlib import Path
-from typing import Any, TypeGuard, cast
+from typing import Any, Literal, TypeGuard, cast
 
 from pydantic import JsonValue, ValidationError
 
@@ -72,6 +72,9 @@ from mistralai_vibe_local_harness.session_api.app_server.session.models import (
     UnknownTermination,
     UnknownValue,
 )
+from mistralai_vibe_local_harness.session_api.app_server.session.models.callbacks import (
+    callback_blocks,
+)
 from mistralai_vibe_local_harness.session_api.app_server.session.procedures import (
     SessionReadResponse,
 )
@@ -101,7 +104,7 @@ from vibe.app_server._approval_prompts import (
 )
 from vibe.app_server._content_text import text_block_texts
 from vibe.app_server._earlier_inputs import EarlierInputs
-from vibe.app_server._provided_tools import USER_QUESTION
+from vibe.app_server._provided_tools import is_user_question_tool
 from vibe.app_server._session_api_projection import (
     USER_QUESTION_TITLE,
     ApiHistoryProjection,
@@ -226,8 +229,10 @@ class ApiSessionState:
         self._turn: TurnState | None = None
         self._read_active_turn_id: str | None = None
         self._callbacks: dict[str, _OpenCallback] = {}
-        # The API callback ID of each question, by the ID clients know it by.
+        # The API callback ID and delivery mode of each question, by the ID
+        # clients know it by. Settled questions stay here for repeated answers.
         self._question_ids: dict[str, str] = {}
+        self._question_modes: dict[str, Literal["blocking", "non_blocking"]] = {}
         # The client's answer to each question, by API callback ID: the
         # Runtime's resolution need not carry it, nor tell a repeated answer
         # from a different one.
@@ -383,7 +388,10 @@ class ApiSessionState:
         return (
             self._session is not None
             and self._active_turn_id() is None
-            and not self._callbacks
+            and not any(
+                callback_blocks(open_callback.callback)
+                for open_callback in self._callbacks.values()
+            )
             and self._retrying is None
             and not any(p.status == "running" for p in self._processes)
         )
@@ -472,6 +480,7 @@ class ApiSessionState:
             raw
             for open_callback in self._callbacks.values()
             if open_callback.callback.turn_id in {turn_id, None}
+            and callback_blocks(open_callback.callback)
             and (raw := self._raw_callback(open_callback)) is not None
         ]
         if not blocking:
@@ -528,6 +537,12 @@ class ApiSessionState:
         """
         return self._question_ids.get(callback_id)
 
+    def question_mode(
+        self, callback_id: str
+    ) -> Literal["blocking", "non_blocking"] | None:
+        """How the question clients know as ``callback_id`` delivers its answer."""
+        return self._question_modes.get(callback_id)
+
     def answering(self, api_callback_id: str, output: JsonValue) -> bool:
         """Note the client's answer to a question before it is sent, so its
         resolution shows the client the answer it gave.
@@ -558,14 +573,19 @@ class ApiSessionState:
             return
         question_id = question_callback_id(callback.turn_id, callback.tool_call_id)
         self._question_ids[question_id] = callback.id
+        self._question_modes[question_id] = (
+            "non_blocking" if callback.detached else "blocking"
+        )
         if len(self._question_ids) > _QUESTIONS_KEPT:
-            del self._question_ids[next(iter(self._question_ids))]
+            oldest = next(iter(self._question_ids))
+            del self._question_ids[oldest]
+            self._question_modes.pop(oldest, None)
 
     def _asks_user(self, callback: SessionCallback) -> TypeGuard[ClientToolCallback]:
         return (
             self._root
             and isinstance(callback, ClientToolCallback)
-            and callback.name == USER_QUESTION
+            and is_user_question_tool(callback.name)
         )
 
     def holds_callback(self, callback_id: str) -> bool:
@@ -692,6 +712,7 @@ class ApiSessionState:
                     "title": USER_QUESTION_TITLE,
                     "detail": {
                         "kind": "user_input",
+                        "mode": ("non_blocking" if callback.detached else "blocking"),
                         "request": callback.input,
                         "relatedEntryId": related,
                     },

@@ -330,9 +330,10 @@ pub(crate) fn dispatch_key(
         Focus::Rail if crate::rail::handle_key(app, client, &key) => {}
         // Over a question, the key that left the rail answers it; an approval takes only a key pressed on it.
         Focus::Rail if app.focus() == Focus::Question => {
-            return dispatch_key(app, client, config_tx, key, vim_pending)
+            return dispatch_key(app, client, config_tx, key, vim_pending);
         }
         Focus::Rail if app.focus() == Focus::Approval => {}
+        Focus::Composer if crate::question_app::show_oldest_key(app, key) => {}
         Focus::Composer if crate::sessions_page::left_opens(app, &key, vim_pending) => {
             crate::sessions_page::open(app, client, crate::sessions_page::Trigger::Left)
         }

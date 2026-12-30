@@ -218,6 +218,7 @@ EAGER_IMPORTS: tuple[str, ...] = (
     "vibe.core.telemetry.build_metadata",
     "vibe.core.telemetry.send",
     "vibe.core.tools.builtins.ask_user_question",
+    "vibe.core.tools.builtins.ask_user_question_async",
     "vibe.core.tools.builtins.bash",
     "vibe.core.tools.builtins.experimental_bash",
     "vibe.core.tools.connectors.connector_registry",

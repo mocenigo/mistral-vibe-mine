@@ -96,6 +96,7 @@ const CATALOG: &[Entry] = &[
     tip("tool-folding", Gate::Always, "Press `Ctrl+O` to expand or collapse all tool calls and groups at once."),
     tip("long-paste", Gate::Always, "Click a sent `[Pasted N characters]` placeholder to show the paste in full or collapse it."),
     tip("queue", Gate::Always, "Send a message while Vibe works to queue it; press `↑` while busy to edit queued prompts."),
+    tip("non-blocking-questions", Gate::Always, "When questions wait above the prompt, press `Shift+←` to answer the oldest."),
     tip("paste-image", Gate::Images, PASTE_IMAGE_TIP),
     tip("btw", Gate::Always, "Ask `/btw <question>` for a side answer while the agent works, kept out of the chat.").unless_ran(&["/btw"]),
     tip("context", Gate::Always, "Run `/context` (or click the `ctx` gauge) to inspect what fills your context window.").unless_ran(&["/context"]),

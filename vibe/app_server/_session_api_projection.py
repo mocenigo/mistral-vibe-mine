@@ -82,7 +82,11 @@ from vibe.app_server._message_source import (
 )
 from vibe.app_server._patch import apply_json_patch
 from vibe.app_server._plugin_mention import is_plugin_hint_blocks
-from vibe.app_server._provided_tools import USER_QUESTION
+from vibe.app_server._provided_tools import (
+    USER_QUESTION as USER_QUESTION,
+    USER_QUESTION_ASYNC,
+    is_user_question_tool,
+)
 from vibe.app_server._skill_invocation import invoked_skill_from_blocks
 from vibe.app_server._target_display_content import display_from_blocks
 from vibe.app_server._unified_history_projection import (
@@ -649,8 +653,8 @@ class ApiHistoryProjection:
         input_entry_id = self._input_before(entry)
         # A question's slot also holds its settled callback, which the raw
         # record does not carry, so it is never taken from an earlier read.
-        asks_user = (
-            isinstance(entry, ToolCallHistoryEntry) and entry.name == USER_QUESTION
+        asks_user = isinstance(entry, ToolCallHistoryEntry) and is_user_question_tool(
+            entry.name
         )
         # A running call's streamed output is this projection's own: neither
         # taken from an earlier read nor kept for a later one.
@@ -704,7 +708,7 @@ class ApiHistoryProjection:
         as its resolution gave it, else as its result gives it. None for a
         question no client could be shown, live or after a reopen alike.
         """
-        if not self._root or call.name != USER_QUESTION:
+        if not self._root or not is_user_question_tool(call.name):
             return None
         request = _question_request(call.arguments)
         if request is None:
@@ -714,9 +718,15 @@ class ApiHistoryProjection:
         )
         if settled is not None:
             return settled
-        if result is None or result.generation_status == "generating":
+        # A detached call's immediate result only says that its callback is
+        # pending. Its answer arrives separately as a callback resolution.
+        if call.name == USER_QUESTION_ASYNC:
             return None
-        if result.error is not None and result.error.code in _REFUSED_CALLS:
+        if (
+            result is None
+            or result.generation_status == "generating"
+            or (result.error is not None and result.error.code in _REFUSED_CALLS)
+        ):
             return None
         return _raw_settled_question(call, request, result, self._session_id)
 

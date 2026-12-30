@@ -191,7 +191,7 @@ fn a_rejected_answer_of_the_departed_session_is_not_reopened() {
         &mut app,
         question_app::Event {
             reply: Err("backend gone".into()),
-            retry: Some((address, request)),
+            retry: Some((address, request, false)),
         },
     );
 

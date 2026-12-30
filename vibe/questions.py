@@ -15,6 +15,7 @@ __all__ = [
     "QuestionChoice",
     "UserAnswer",
     "UserQuestion",
+    "UserQuestionAsyncResult",
     "UserQuestionRequest",
     "UserQuestionResult",
 ]
@@ -97,3 +98,11 @@ class UserQuestionResult(QuestionModel):
         default=False,
         description="True if the user cancelled without answering the questions.",
     )
+
+
+class UserQuestionAsyncResult(QuestionModel):
+    accepted: bool = Field(description="True when the question was queued for the user")
+    callback_id: str = Field(
+        description="The open callback that delivers the later answer"
+    )
+    pending: bool = Field(description="True while the question waits for the user")

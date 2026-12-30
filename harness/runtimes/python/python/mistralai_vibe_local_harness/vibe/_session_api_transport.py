@@ -944,9 +944,9 @@ class LocalSessionApiTransport:
         self, params: CallbackResultParams
     ) -> CallbackResultResponse:
         result = params.result
-        if isinstance(result, CallbackResult) and self._session.client_tools.answer(
-            result
-        ):
+        if isinstance(
+            result, CallbackResult
+        ) and await self._session.client_tools.answer_async(result):
             await self._wait_for_runtime_events()
             return CallbackResultResponse(last_event_id=self._log.last_event_id)
         try:

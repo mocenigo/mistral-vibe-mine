@@ -4,9 +4,9 @@ Vibex is a fork of Mistral Vibe that runs beside it. The `vibex` binary sets
 `VIBEX_MODE=1` and `VIBE_HOME=~/.vibex`, so its config, harness, and logs live
 apart from vibe's `~/.vibe`. Session logs are the exception: both apps share
 `~/.vibe/logs/session`, so a session started in one is resumable from the
-other. Three mechanisms layer on top of stock vibe: two persistence levels in
-the thinking picker, and the harness2 (`/h2`) file-based harness with its
-optimization loop. This document describes each and how they interact.
+other. Persistence levels in the thinking picker, non-blocking user questions,
+and the harness2 (`/h2`) file-based harness layer on top of stock vibe. This
+document describes each and how they interact.
 
 ## Persistence — the `persistent` level
 
@@ -79,6 +79,28 @@ Both levels behave identically apart from their prompt and default effort:
 - **Picks during a running turn.** A pick committed mid-turn is held until
   the turn ends; the title keeps showing the running turn's model until then,
   and the new effort applies from the next turn.
+
+## Non-blocking questions
+
+Every thinking level can use `ask_user_question_async`. The call returns
+immediately with a callback ID, so the root agent can continue independent
+work. Its tool instructions require a durable record of the callback and its
+dependent steps, prohibit polling or repeating a pending call, and limit the
+later answer turn to work that depended on that answer. Subagents cannot ask
+the user. A step gated on an answer must use blocking `ask_user_question`.
+
+In the CLI, up to 64 pending questions collect in a one-row tray above the
+composer. `Shift+Left` opens the oldest; the normal composer remains usable
+until then. Number keys answer options only while that question is open.
+Answering or pressing `Esc` returns to the composer without automatically
+opening another question. An answer or cancellation resumes dependent work
+through the prompt queue, and identical answer retries do not duplicate turns.
+
+Pending questions keep their callback IDs across normal turn end and Runtime
+restart. A resolution from another client removes the question from the tray.
+Headless runs disable both question tools because they have no interactive
+user. These guarantees cover callback delivery and recovery; the model still
+has to follow the tool instructions about independent and dependent work.
 
 ## Harness2 — the `/h2` commands
 

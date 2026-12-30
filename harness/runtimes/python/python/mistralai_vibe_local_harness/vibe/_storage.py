@@ -5561,13 +5561,33 @@ class UnifiedSessionStore:  # noqa: PLR0904 - cohesive session store surface
 
     def register_callback(
         self, callback_id: str, kind: str, routing: dict[str, JsonValue]
-    ) -> CallbackRegisteredRecordV1:
-        record = self.append_record(
-            "callback_registered",
-            CallbackRegisteredPayloadV1(
-                callback_id=callback_id, kind=kind, routing=routing
-            ),
+    ) -> CallbackRegisteredRecordV1 | None:
+        """Register once; an identical pending retry appends nothing.
+
+        A conflicting or settled identity fails before the journal write, so a
+        recovery retry can never leave a duplicate record that replay rejects.
+        """
+        payload = CallbackRegisteredPayloadV1(
+            callback_id=callback_id, kind=kind, routing=routing
         )
+        with self._publication_lock, self._journal_capacity_lock:
+            existing = next(
+                (
+                    callback
+                    for callback in self.load().runtime_state.callbacks
+                    if callback.callback_id == callback_id
+                ),
+                None,
+            )
+            if existing is not None:
+                if (
+                    existing.state == "pending"
+                    and existing.kind == kind
+                    and existing.routing == routing
+                ):
+                    return None
+                raise ValueError("conflicting callback identity")
+            record = self.append_record("callback_registered", payload)
         if not isinstance(record, CallbackRegisteredRecordV1):
             raise TypeError("journal record parser returned the wrong type")
         return record

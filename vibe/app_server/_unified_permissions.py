@@ -77,6 +77,7 @@ from vibe.app_server._project_moves import (
 )
 from vibe.app_server._provided_tools import (
     USER_QUESTION,
+    USER_QUESTION_ASYNC,
     VIBE_PROVIDED_TOOL_MODES,
     VIBE_TOOL_GROUP,
     WEB_FETCH_TOOL_NAME,
@@ -193,6 +194,7 @@ _CALL_SCOPED_PROVIDED_TOOLS = frozenset({_WEB_FETCH_ROUTE})
 # every declared tool, allows them without reading the user's settings either.
 _PINNED_ALLOWED = frozenset({
     USER_QUESTION,
+    USER_QUESTION_ASYNC,
     *(
         f"{VIBE_TOOL_GROUP}.{name}"
         for name, mode in VIBE_PROVIDED_TOOL_MODES.items()

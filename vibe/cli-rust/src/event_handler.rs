@@ -745,8 +745,10 @@ pub fn apply_notification(app: &mut App, client: &Arc<Client>, event: &Notificat
     if is_foreign_session_notification(app, event) {
         if event.method == notification::HISTORY_ENTRY_UPDATED {
             approval::on_history_entry_updated(app, None, &event.params);
+            question_app::on_history_entry_updated(app, None);
         } else if event.method == notification::HISTORY_ENTRY_ADDED {
             approval::on_history_entry_updated(app, event.params.get("entry"), &event.params);
+            question_app::on_history_entry_updated(app, event.params.get("entry"));
         } else if event.method == notification::CHILD_SESSION_UPDATED {
             sessions_page::adopt::on_foreign_child(app, &event.params);
         }
@@ -778,6 +780,7 @@ pub fn apply_notification(app: &mut App, client: &Arc<Client>, event: &Notificat
             turn_summary::track_narrator_added(app, &event.params, entry);
             if let Some(entry) = event.params.get("entry") {
                 approval::on_history_entry_updated(app, Some(entry), &event.params);
+                question_app::on_history_entry_updated(app, Some(entry));
                 subagents::remember_parent_instruction_from_entry(app, entry);
             }
         }
@@ -789,6 +792,7 @@ pub fn apply_notification(app: &mut App, client: &Arc<Client>, event: &Notificat
             // The wire patch carries no entry; the stored one is post-patch.
             let entry = updated_entry_raw(app, &params);
             approval::on_history_entry_updated(app, entry.as_ref(), &event.params);
+            question_app::on_history_entry_updated(app, entry.as_ref());
             record_todos(app, entry.as_ref());
             sync_loading_label(app, &params);
             turn_summary::track_narrator_updated(app, &event.params);

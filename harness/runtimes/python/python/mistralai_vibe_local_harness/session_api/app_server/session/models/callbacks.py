@@ -258,6 +258,14 @@ class ClientToolCallback(BaseSessionCallback):
     )
     name: str
     input: JsonValue = None
+    detached: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description=(
+            "True when the tool call already returned a pending result and this "
+            "callback stays open without blocking the Session. Absent means blocking."
+        ),
+    )
     injected_session_inputs: Annotated[dict[str, JsonValue], Field(default_factory=dict)] = Field(
         default_factory=dict,
         description=(
@@ -386,7 +394,9 @@ def callback_kind(callback: SessionCallback) -> str:
 
 def callback_blocks(callback: SessionCallback) -> bool:
     """Whether the open callback leaves its session waiting on a client answer, whether or not
-    this reader can open or answer it."""
+    this reader can open or answer it. A detached client tool already returned."""
+    if isinstance(callback, ClientToolCallback) and callback.detached:
+        return False
     return callback_kind(callback) in BLOCKING_CALLBACK_KINDS
 
 

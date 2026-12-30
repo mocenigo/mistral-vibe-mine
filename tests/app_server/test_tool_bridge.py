@@ -24,7 +24,7 @@ from mistralai_vibe_local_harness.session_api.app_server.session.transport impor
     SessionTurnConflictError,
 )
 from vibe.app_server._config_errors import CORE_COMPACTION_THRESHOLD
-from vibe.app_server._provided_tools import USER_QUESTION
+from vibe.app_server._provided_tools import USER_QUESTION, USER_QUESTION_ASYNC
 from vibe.app_server._tool_bridge import (
     INTERRUPTED,
     INVALID_CALL,
@@ -339,9 +339,12 @@ async def test_the_roots_question_to_the_user_is_left_to_the_user() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_subagents_question_to_the_user_fails_without_asking() -> None:
+@pytest.mark.parametrize("tool_name", [USER_QUESTION, USER_QUESTION_ASYNC])
+async def test_a_subagents_question_to_the_user_fails_without_asking(
+    tool_name: str,
+) -> None:
     """*Prepare*: A bridge.
-    *Do*: Open a subagent's ``ui.ask_user_question`` callback.
+    *Do*: Open a subagent's blocking or async user-question callback.
     *Assert*: Nothing runs, and the call fails: a subagent has no user to ask.
     """
     # Prepare
@@ -349,7 +352,7 @@ async def test_a_subagents_question_to_the_user_fails_without_asking() -> None:
     bridge = _bridge(ports)
 
     # Do
-    bridge.opened(CHILD, _callback(name=USER_QUESTION))
+    bridge.opened(CHILD, _callback(name=tool_name))
     await asyncio.wait_for(ports.answered.wait(), 5)
 
     # Assert

@@ -837,9 +837,13 @@ pub struct Rewind {
 pub struct QuestionApp {
     /// While set the app replaces the input box and owns every key.
     pub open: bool,
+    /// Whether the open question waits for an explicit Shift+Left answer.
+    pub non_blocking: bool,
     /// Delivered questions waiting for the open one to close or for a pause in
     /// the user's typing, oldest first, as `(source, request)`.
     pub pending: VecDeque<(crate::question_app::QuestionSource, UserQuestionRequest)>,
+    /// Non-blocking questions waiting for Shift+Left, oldest first.
+    pub pending_detached: VecDeque<(crate::question_app::QuestionSource, UserQuestionRequest)>,
     /// Loader label of the latest question callback (the server titles every question alike), restored after a switch drops another callback's label.
     pub title: Option<String>,
     /// Who the open app answers: a `user_input` callback or a local question.

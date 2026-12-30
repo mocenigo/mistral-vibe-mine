@@ -3482,6 +3482,50 @@ def _user_input_answer(params: CallbackResultParams) -> JsonValue:
         ) from error
 
 
+def _async_question_enqueue(
+    params: CallbackResultParams, question_id: str, answer: JsonValue
+) -> TurnEnqueueParams:
+    """The queued turn that delivers a detached question's answer or closure."""
+    key = f"vibe-async-question:{params.session_id}:{question_id}"
+    error = params.result.error
+    if error is not None:
+        text = (
+            f"Non-blocking question callback {question_id} closed with an error: "
+            f"{error.message}\nNo answer will arrive for this callback. Continue "
+            "independent work, or choose a safe default and record the assumption."
+        )
+    else:
+        assert answer is not None
+        output = UserInputCallbackOutput.model_validate(answer)
+        if output.result.cancelled:
+            text = (
+                f"Non-blocking question callback {question_id} was cancelled. "
+                "The user supplied no answer, and no later answer will arrive for "
+                "this callback. Continue independent work, or choose a safe default "
+                "and record the assumption."
+            )
+        else:
+            lines = [f"Non-blocking user question answer (callback {question_id}):"]
+            for item in output.result.answers:
+                lines.extend((f"Question: {item.question}", f"Answer: {item.answer}"))
+            if not output.result.answers:
+                lines.append("The user returned no textual answers.")
+            lines.append(
+                "Use these answers to continue the current task without repeating "
+                "work already completed."
+            )
+            text = "\n".join(lines)
+    return TurnEnqueueParams(
+        idempotency_key=key,
+        session_id=params.session_id,
+        entries=[
+            TurnUserInputEntry(
+                entry_id=key, content=[SessionTextContentBlock(text=text)]
+            )
+        ],
+    )
+
+
 class _UnifiedSkillsHost:
     """Presents the Unified backend as a ``SkillsHost``.
 
@@ -26998,41 +27042,57 @@ class UnifiedHarnessBackendAdapter(  # noqa: PLR0904 - implements app-server ses
 
         commands = self._commands
         if isinstance(commands, SessionApiCommands) and self._api_path is not None:
-            question_id = await self._api_path.question_api_id(
+            target = await self._api_path.question_target(
                 params.session_id, params.callback_id
             )
-            if question_id is not None:
+            if target is not None:
+                question_id, mode = target
                 return await self._answer_question(
-                    commands, self._api_path, params, question_id
+                    commands, self._api_path, params, question_id, mode
                 )
         return await commands.respond_to_callback(params)
 
-    @staticmethod
     async def _answer_question(
+        self,
         commands: SessionApiCommands,
         api_path: SessionApiPath,
         params: CallbackResultParams,
         question_id: str,
+        mode: Literal["blocking", "non_blocking"],
     ) -> CommandResult[Accepted]:
         """Answer the question to the user ``question_id`` with ``params``.
 
         The answer is noted before it is sent, as its resolution can reach the
-        stream first, and dropped again when the runtime refuses it. A
-        cancelled request keeps it: the runtime may have taken it.
+        stream first. A blocking answer is dropped again when the runtime
+        refuses it. A non-blocking answer first joins the prompt queue under a
+        callback-derived idempotency key, then resolves the runtime callback;
+        once noted, its first answer wins even if delivery needs a retry.
         """
         result = params.result
         answer: JsonValue = None
+        noted: JsonValue = None
         if result.error is None:
             answer = _user_input_answer(params)
-            if not api_path.answering_question(params.session_id, question_id, answer):
-                raise SessionBackendError(
-                    ProtocolErrorCode.CONFLICT,
-                    f"Callback {params.callback_id} already has another answer",
-                )
+            noted = answer
+        elif mode == "non_blocking":
+            noted = result.error.model_dump(mode="json", by_alias=True)
+        if noted is not None and not api_path.answering_question(
+            params.session_id, question_id, noted
+        ):
+            raise SessionBackendError(
+                ProtocolErrorCode.CONFLICT,
+                f"Callback {params.callback_id} already has another answer",
+            )
         try:
+            if mode == "non_blocking":
+                enqueued = await self.enqueue_turn(
+                    _async_question_enqueue(params, question_id, answer)
+                )
+                if enqueued.after_response is not None:
+                    enqueued.after_response()
             return await harness_call(commands.answer_question(params, question_id))
         except Exception as error:
-            if answer is not None:
+            if answer is not None and mode == "blocking":
                 api_path.answer_refused(params.session_id, question_id, answer)
             # The question was seen open, so a callback the runtime no longer
             # knows has closed since, as when its Turn stopped.

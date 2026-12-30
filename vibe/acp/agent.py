@@ -239,7 +239,10 @@ from vibe.setup.auth.browser_sign_in import BrowserOpener
 from vibe.setup.auth.onboarding_context import OnboardingContext
 from vibe.user_content import UserDisplayContent, UserResource
 
-NON_INTERACTIVE_DISABLED_TOOLS: tuple[str, ...] = ("ask_user_question",)
+NON_INTERACTIVE_DISABLED_TOOLS: tuple[str, ...] = (
+    "ask_user_question",
+    "ask_user_question_async",
+)
 
 
 def _session_agent_changed(event: SessionUpdated) -> bool:

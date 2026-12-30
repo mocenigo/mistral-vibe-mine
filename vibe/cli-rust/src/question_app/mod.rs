@@ -1,11 +1,15 @@
 //! `ask_user_question` bottom-app state.
 
 mod answers;
+mod cursor;
+mod detached;
 mod ended;
 mod other;
 
 pub use answers::{apply_event, cancel, dismiss, select, submit_other, toggle_focused, Event};
-pub use ended::{dismiss_sessions, on_child_updated};
+pub use cursor::answered_option;
+pub use detached::{show_oldest, show_oldest_key};
+pub use ended::{dismiss_sessions, on_child_updated, on_history_entry_updated};
 pub use other::{
     discard_other_edit, edit_other, handle_other_key, holds_answer, on_other_row, other_caret_at,
     other_editing, other_locked, other_typing, paste_other, OtherField,
@@ -44,7 +48,9 @@ pub(crate) fn question_callback_active(app: &App) -> bool {
         .pending
         .iter()
         .any(|(source, _)| matches!(source, QuestionSource::Callback(_)))
-        || (state.open && matches!(state.source, Some(QuestionSource::Callback(_))))
+        || (state.open
+            && !state.non_blocking
+            && matches!(state.source, Some(QuestionSource::Callback(_))))
 }
 
 /// Whether another question fits in the queue.
@@ -57,6 +63,10 @@ fn delivered(app: &App, source: &QuestionSource) -> bool {
     let state = &app.question_app;
     (state.open && state.source.as_ref() == Some(source))
         || state.pending.iter().any(|(queued, _)| queued == source)
+        || state
+            .pending_detached
+            .iter()
+            .any(|(queued, _)| queued == source)
 }
 
 /// Whether a delivered question waits to open while no question is shown.
@@ -96,9 +106,21 @@ pub fn show_pending(app: &mut App) {
     let Some((source, request)) = app.question_app.pending.pop_front() else {
         return;
     };
+    open_question(app, source, request, false);
+    crate::terminal_notifier::action_required(app);
+}
+
+/// Initialize the shared question renderer for one delivered callback.
+fn open_question(
+    app: &mut App,
+    source: QuestionSource,
+    request: UserQuestionRequest,
+    non_blocking: bool,
+) {
     app.rail.above_answer = false;
     let state = &mut app.question_app;
     state.open = true;
+    state.non_blocking = non_blocking;
     state.source = Some(source);
     state.questions = request.questions;
     state.footer_note = request.footer_note;
@@ -113,7 +135,6 @@ pub fn show_pending(app: &mut App) {
     state.other_field = None;
     state.tab_areas.clear();
     state.mount_time = Some(crate::clock::now());
-    crate::terminal_notifier::action_required(app);
 }
 
 /// Accept a `callback/call` of kind `user_input`, or return `false` so the event loop
@@ -126,6 +147,8 @@ pub fn on_callback_call(app: &mut App, params: &Value) -> bool {
     if callback.pointer("/detail/kind").and_then(Value::as_str) != Some("user_input") {
         return true;
     }
+    let non_blocking =
+        callback.pointer("/detail/mode").and_then(Value::as_str) == Some("non_blocking");
     let (Some(address), Some(request)) = (
         CallbackAddress::parse(callback),
         callback
@@ -139,6 +162,9 @@ pub fn on_callback_call(app: &mut App, params: &Value) -> bool {
     let source = QuestionSource::Callback(address);
     if request.questions.is_empty() || delivered(app, &source) {
         return true;
+    }
+    if non_blocking {
+        return detached::enqueue(app, source, request);
     }
     if !has_capacity(app) {
         tracing::debug!("question backlog full; deferring callback delivery");
@@ -257,35 +283,5 @@ pub fn prev_question(app: &mut App) {
 pub fn switch_question(app: &mut App, new_idx: usize) {
     app.question_app.current_question_idx = new_idx;
     app.question_app.other_scroll = 0;
-    navigate_to_option(app, restore_cursor(app, new_idx));
-}
-
-/// The option index to restore the cursor to for a previously answered question.
-fn restore_cursor(app: &App, question_idx: usize) -> usize {
-    let question = &app.question_app.questions[question_idx];
-    if question.multi_select {
-        return app
-            .question_app
-            .multi_selections
-            .get(&question_idx)
-            .and_then(|selections| selections.iter().min().copied())
-            .unwrap_or(0);
-    }
-    answered_option(app, question_idx).unwrap_or(0)
-}
-
-/// The option a single-select question was last answered with, the free-text row for a typed answer.
-pub fn answered_option(app: &App, question_idx: usize) -> Option<usize> {
-    let question = &app.question_app.questions[question_idx];
-    if question.multi_select {
-        return None;
-    }
-    let (answer_text, is_other) = app.question_app.answers.get(&question_idx)?;
-    if *is_other {
-        return Some(question.options.len());
-    }
-    question
-        .options
-        .iter()
-        .position(|option| &option.label == answer_text)
+    navigate_to_option(app, cursor::restore_cursor(app, new_idx));
 }

@@ -217,6 +217,8 @@ conversation/ask_user_question_multi 2c1409b85990
 
 conversation/ask_user_question_multiline_other 31d2f34c7ec2
 
+conversation/ask_user_question_non_blocking_tray 296ed375e0c2
+
 conversation/ask_user_question_option_answer_other_text_esc 4c1376fb6751
 
 conversation/ask_user_question_options_scrollbar_drag c774d4977819

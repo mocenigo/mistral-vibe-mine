@@ -67,6 +67,7 @@ mod question_layout;
 pub(crate) mod question_other;
 mod question_rows;
 mod question_tabs;
+mod question_tray;
 pub mod rail;
 pub mod rail_window;
 pub mod recording_indicator;
@@ -257,6 +258,8 @@ fn draw_base(app: &mut App, f: &mut Frame, area: ratatui::layout::Rect) {
     let popup_height = completion_popup::popup_height(app, area.width);
     // A rail item's window takes the input box's place; the box is also hidden while a child is viewed.
     let box_height = input_box_height(app, area.width, area.height);
+    let question_tray_height = question_tray::height(app);
+    let goal_height = goal_row::height(app);
     let room = bottom_app::room(app, area).saturating_sub(popup_height);
     let window_height = rail_window::slot_height(app, area, box_height, room);
     let hide_input = app.subagents.viewed_subagent_id.is_some() || window_height > 0;
@@ -265,7 +268,7 @@ fn draw_base(app: &mut App, f: &mut Frame, area: ratatui::layout::Rect) {
         Constraint::Min(1),                                          // #chat — height: 1fr
         Constraint::Length(loading_height),                          // #loading-area — height: auto
         Constraint::Length(popup_height), // #completion-popup — height: auto, max 12
-        Constraint::Length(goal_row::height(app)), // the goal's resume choice
+        Constraint::Length(question_tray_height + goal_height), // question tray and goal
         Constraint::Length(input_height), // #input-box (grows with rendered rows)
         Constraint::Length(window_height), // the rail item's window, in the box's place
         Constraint::Length(reverse_search::height(app, area.width)), // #bottom-bar — height: auto
@@ -325,7 +328,11 @@ fn draw_base(app: &mut App, f: &mut Frame, area: ratatui::layout::Rect) {
         crate::mouse::register_region(app, chunks[2], crate::mouse::MouseTarget::Completion);
         completion_popup::draw(app, f, chunks[2]);
     }
-    goal_row::draw(app, f, chunks[3]);
+    let auxiliary =
+        Layout::vertical([Constraint::Length(question_tray_height), Constraint::Min(0)])
+            .split(chunks[3]);
+    question_tray::draw(app, f, auxiliary[0]);
+    goal_row::draw(app, f, auxiliary[1]);
     if input_height > 0 {
         crate::mouse::register_region(app, chunks[4], crate::mouse::MouseTarget::Composer);
         app.view.cursor_position = chat_input::draw(app, f, chunks[4]);

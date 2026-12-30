@@ -48,7 +48,7 @@ from mistralai_vibe_local_harness.session_api.app_server.session.transport impor
 )
 from mistralai_vibe_local_harness.vibe import HarnessSessionNotFoundError
 from vibe.app_server._config_errors import refuses_threshold
-from vibe.app_server._provided_tools import USER_QUESTION
+from vibe.app_server._provided_tools import is_user_question_tool
 from vibe.app_server._tool_calls import (
     SessionToolRunner,
     ToolCall,
@@ -290,7 +290,8 @@ class SessionToolBridge:
             and callback.id not in self._handled
             and callback.id not in self._resolved
             and not (
-                callback.name == USER_QUESTION and session_id == self._root_session_id
+                is_user_question_tool(callback.name)
+                and session_id == self._root_session_id
             )
         )
 
@@ -329,7 +330,7 @@ class SessionToolBridge:
     async def _call(self, session_id: str, callback: SessionCallback) -> None:
         assert isinstance(callback, ClientToolCallback)
         call = _tool_call(callback)
-        if not isinstance(call, ToolFailed) and call.name == USER_QUESTION:
+        if not isinstance(call, ToolFailed) and is_user_question_tool(call.name):
             call = ToolFailed(
                 "tool_failed", "Only the main agent can ask the user a question"
             )

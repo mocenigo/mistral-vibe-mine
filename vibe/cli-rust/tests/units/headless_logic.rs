@@ -15,22 +15,31 @@ use vibe_rs::utils::paths::user_home_from;
 use crate::common::self_exec::headless_options;
 
 #[test]
-fn disabled_tools_appends_ask_user_question_and_cron() {
+fn disabled_tools_appends_questions_and_cron() {
     let tools = build_disabled_tools(&[]);
     assert_eq!(
         tools,
-        vec!["ask_user_question".to_owned(), "cron".to_owned()]
+        vec![
+            "ask_user_question".to_owned(),
+            "ask_user_question_async".to_owned(),
+            "cron".to_owned()
+        ]
     );
 }
 
 #[test]
 fn disabled_tools_preserves_explicit_and_dedupes() {
-    let tools = build_disabled_tools(&["bash".into(), "ask_user_question".into()]);
+    let tools = build_disabled_tools(&[
+        "bash".into(),
+        "ask_user_question".into(),
+        "ask_user_question_async".into(),
+    ]);
     assert_eq!(
         tools,
         vec![
             "bash".to_owned(),
             "ask_user_question".to_owned(),
+            "ask_user_question_async".to_owned(),
             "cron".to_owned()
         ]
     );

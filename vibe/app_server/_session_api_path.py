@@ -94,7 +94,7 @@ from vibe.app_server._history_pages import (
     resolve_cursor,
 )
 from vibe.app_server._loop_prompt import SCHEDULED_LOOP_DISPLAY_BLOCK
-from vibe.app_server._provided_tools import USER_QUESTION, VIBE_TOOL_GROUP
+from vibe.app_server._provided_tools import VIBE_TOOL_GROUP, is_user_question_tool
 from vibe.app_server._session_api_commands import (
     SessionApiCommands,
     SessionEventGapError,
@@ -1592,7 +1592,8 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
             # the user; a client is never sent one.
             if item.callback.kind == "client_tool" and not (
                 item.session_id == adapter.session_id
-                and item.callback.name == USER_QUESTION
+                and isinstance(item.callback, ClientToolCallback)
+                and is_user_question_tool(item.callback.name)
             ):
                 continue
             state = states.get(item.session_id)
@@ -1620,8 +1621,10 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
                 callbacks.append(adapter._decorate_client_approval(callback))
         return callbacks
 
-    async def question_api_id(self, session_id: str, callback_id: str) -> str | None:
-        """The API callback ID of the root's question clients know as ``callback_id``.
+    async def question_target(
+        self, session_id: str, callback_id: str
+    ) -> tuple[str, Literal["blocking", "non_blocking"]] | None:
+        """The API ID and answer mode of the root question ``callback_id`` names.
 
         Taken from the followed state, which keeps settled questions too, so a
         repeated answer reaches the Runtime under the same ID; else from
@@ -1633,8 +1636,11 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
             return None
         state = self._root_state()
         known = state.question_api_id(callback_id) if state is not None else None
-        if known is not None or not may_be_question(callback_id):
-            return known
+        if known is not None:
+            mode = state.question_mode(callback_id) if state is not None else None
+            return known, mode or "blocking"
+        if not may_be_question(callback_id):
+            return None
         await self.commands.ensure_open()
         tree = await self.commands.transport.request(
             "app_server/session/callbacks/tree",
@@ -1643,11 +1649,14 @@ class SessionApiPath:  # noqa: PLR0904 - every Session API operation of the adap
         )
         return next(
             (
-                item.callback.id
+                (
+                    item.callback.id,
+                    "non_blocking" if item.callback.detached else "blocking",
+                )
                 for item in tree.callbacks
                 if item.session_id == session_id
                 and isinstance(item.callback, ClientToolCallback)
-                and item.callback.name == USER_QUESTION
+                and is_user_question_tool(item.callback.name)
                 and question_callback_id(
                     item.callback.turn_id, item.callback.tool_call_id
                 )

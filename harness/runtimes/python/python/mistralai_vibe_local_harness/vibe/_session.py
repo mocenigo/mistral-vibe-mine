@@ -108,6 +108,7 @@ from mistralai_vibe_local_harness.vibe._connector_models import (
 from mistralai_vibe_local_harness.vibe._connector_runtime import ConnectorRuntime
 from mistralai_vibe_local_harness.vibe._declared_tools import (
     DECLARED_TOOLS_LEFT_OUT,
+    DETACHED_CALLBACK_KIND,
     ClientToolsRejectedError,
     SessionClientTools,
     _no_names,
@@ -337,6 +338,8 @@ class UnifiedHarnessSessionBackend:  # noqa: PLR0904 - implements app-server ses
         # and their callbacks are published on this Session's stream.
         self._client_tools = client_tools or SessionClientTools(session_id)
         self._client_tools.sink = self._publish_event
+        self._client_tools.detached_register = self._register_detached_callback
+        self._client_tools.detached_resolve = self._resolve_detached_callback
         if workspace is None:
             workspace = (
                 adapter_config.workspace
@@ -2722,6 +2725,38 @@ class UnifiedHarnessSessionBackend:  # noqa: PLR0904 - implements app-server ses
                 self._reserved_turn_settled.set()
         if not task.cancelled() and (exception := task.exception()) is not None:
             logger.exception("Deferred turn task failed", exc_info=exception)
+
+    async def _register_detached_callback(
+        self, callback_id: str, callback: JsonObject
+    ) -> None:
+        register = getattr(self._runtime, "register_callback_durable", None)
+        if register is None:
+            raise RuntimeError("This Runtime cannot store detached callbacks")
+        await register(callback_id, DETACHED_CALLBACK_KIND, callback)
+
+    async def _resolve_detached_callback(
+        self, callback_id: str, result: JsonValue, failed: bool
+    ) -> bool:
+        runtime = self._runtime
+        if runtime is None:
+            return False
+        resolve = getattr(runtime, "resolve_callback_durable", None)
+        if resolve is None:
+            return False
+        stored = next(
+            (
+                callback
+                for callback in runtime.runtime_state.callbacks
+                if callback.callback_id == callback_id
+                and callback.kind == DETACHED_CALLBACK_KIND
+            ),
+            None,
+        )
+        if stored is None:
+            return False
+        if stored.state != "pending":
+            return stored.result == result
+        return await resolve(callback_id, result, failed=failed)
 
     async def enqueue_turn(self, params: TurnEnqueueParams) -> object:
         self._require_session(params.session_id)

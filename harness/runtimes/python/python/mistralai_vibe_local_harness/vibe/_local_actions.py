@@ -109,6 +109,7 @@ from mistralai_vibe_local_harness.vibe._request_origin import (
 )
 from mistralai_vibe_local_harness.vibe._request_size import ToolCatalogue
 from mistralai_vibe_local_harness.vibe._runtime import (
+    USER_QUESTION_ASYNC_TOOL,
     USER_QUESTION_GROUP,
     USER_QUESTION_TOOL,
     ActionExecutor,
@@ -679,8 +680,11 @@ type ProvidedToolApproval = ToolApprovalMode | Mapping[str, ToolApprovalMode]
 
 # Never gated, whatever the configured mode: asking the user is the escalation
 # channel itself, so gating it would mean an approval dialog just to ask. Per tool
-# rather than per group, so it does not widen if ``ui`` gains a second tool.
-_UNGATED_PROVIDED_TOOLS = frozenset({(USER_QUESTION_GROUP, USER_QUESTION_TOOL)})
+# rather than per group, so unrelated ``ui`` tools stay gated.
+_UNGATED_PROVIDED_TOOLS = frozenset({
+    (USER_QUESTION_GROUP, USER_QUESTION_TOOL),
+    (USER_QUESTION_GROUP, USER_QUESTION_ASYNC_TOOL),
+})
 
 
 def build_local_action_executor(  # noqa: PLR0913 - explicit executor dependencies

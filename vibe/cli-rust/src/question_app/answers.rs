@@ -9,14 +9,14 @@ use crate::server::{Client, RequestFailure};
 
 use super::{
     current_question, delivered, is_other_selected, is_submit_selected, is_within_grace_period,
-    other_option_idx, other_text, show_pending, switch_question, QuestionSource,
+    other_option_idx, other_text, show_oldest, show_pending, switch_question, QuestionSource,
 };
 use crate::app::App;
 
 /// The server's reply to a question's `callback/result`; `retry` reopens a rejected answer whose callback is still open.
 pub struct Event {
     pub reply: Result<(), String>,
-    pub retry: Option<(CallbackAddress, UserQuestionRequest)>,
+    pub retry: Option<(CallbackAddress, UserQuestionRequest, bool)>,
 }
 
 /// Enter outside the free-text row.
@@ -188,6 +188,9 @@ fn submit(app: &mut App, client: &Arc<Client>) {
 pub fn dismiss(app: &mut App, source: &QuestionSource) {
     let question = &mut app.question_app;
     question.pending.retain(|(pending, _)| pending != source);
+    question
+        .pending_detached
+        .retain(|(pending, _)| pending != source);
     if question.open && question.source.as_ref() == Some(source) {
         question.source = None;
         close(app);
@@ -199,6 +202,7 @@ pub fn dismiss(app: &mut App, source: &QuestionSource) {
 /// Hide the app without answering; the caller owns `source`.
 fn close(app: &mut App) {
     app.question_app.open = false;
+    app.question_app.non_blocking = false;
     app.view.bottom_app_selection_chrome.clear();
     app.view.bottom_app_selection_folds = crate::selection::Folds::default();
     crate::selection::clear_region(app, crate::selection::RegionId::BottomApp);
@@ -231,6 +235,7 @@ pub fn cancel(app: &mut App, client: &Arc<Client>) {
 /// Close the app, open the next question, and answer the callback the turn is blocked on.
 fn respond(app: &mut App, client: &Arc<Client>, result: UserQuestionResult) {
     let source = app.question_app.source.take();
+    let non_blocking = app.question_app.non_blocking;
     let request = UserQuestionRequest {
         questions: app.question_app.questions.clone(),
         footer_note: app.question_app.footer_note.clone(),
@@ -241,7 +246,7 @@ fn respond(app: &mut App, client: &Arc<Client>, result: UserQuestionResult) {
         Some(QuestionSource::Callback(address)) => address,
         None => return settle_loading(app),
     };
-    let retry = (!result.cancelled).then(|| (address.clone(), request));
+    let retry = (!result.cancelled).then(|| (address.clone(), request, non_blocking));
     let output = CallbackOutput::UserInput { result };
     let Some(params) = address.result_params(app.session.session_id.as_deref(), &output) else {
         tracing::error!(callback_id = address.callback_id, "question has no session");
@@ -269,7 +274,7 @@ pub fn apply_event(app: &mut App, event: Event) {
     };
     tracing::warn!(error, "failed to answer user_input callback");
     crate::notices::failed(app, &format!("Failed to answer question: {error}"));
-    let Some((address, request)) = event.retry else {
+    let Some((address, request, non_blocking)) = event.retry else {
         return settle_loading(app);
     };
     let departed = app.departed_session(address.session_id.as_deref());
@@ -277,6 +282,13 @@ pub fn apply_event(app: &mut App, event: Event) {
     if departed || delivered(app, &source) {
         return settle_loading(app);
     }
-    app.question_app.pending.push_front((source, request));
-    show_pending(app);
+    if non_blocking {
+        app.question_app
+            .pending_detached
+            .push_front((source, request));
+        show_oldest(app);
+    } else {
+        app.question_app.pending.push_front((source, request));
+        show_pending(app);
+    }
 }

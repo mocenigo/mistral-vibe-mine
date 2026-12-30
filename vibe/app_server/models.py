@@ -447,6 +447,7 @@ class ApprovalCallbackDetail(ProtocolModel):
 
 class UserInputCallbackDetail(ProtocolModel):
     kind: Literal["user_input"] = "user_input"
+    mode: Literal["blocking", "non_blocking"] = "blocking"
     request: UserQuestionRequest
     related_entry_id: str | None = None
 

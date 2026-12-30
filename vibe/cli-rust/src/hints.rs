@@ -41,6 +41,7 @@ pub mod key {
     pub const CTRL_F: &str = "Ctrl+F";
     pub const N_SHIFT_N: &str = "n/N";
     pub const SHIFT_ARROWS: &str = "Shift+↑↓";
+    pub const SHIFT_LEFT: &str = "Shift+←";
     pub const CTRL_R: &str = "Ctrl+R";
     pub const CTRL_S: &str = "Ctrl+S";
     pub const CTRL_BACKSLASH: &str = "Ctrl+\\";
@@ -56,6 +57,7 @@ pub mod action {
     pub const NAVIGATE: &str = "navigate";
     pub const SELECT: &str = "select";
     pub const ACCEPT: &str = "accept";
+    pub const ANSWER: &str = "answer";
     pub const OPEN: &str = "open";
     pub const FULL_CHANGELOG: &str = "full changelog";
     pub const SAVE: &str = "save";

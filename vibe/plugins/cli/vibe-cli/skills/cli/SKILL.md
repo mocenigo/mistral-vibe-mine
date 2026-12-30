@@ -87,6 +87,7 @@ Other keys in the main view:
 | `Esc` | Interrupt the turn; twice on an empty prompt opens rewind, twice on a draft clears it |
 | `Ctrl+C` / `Ctrl+D` / `Ctrl+Z` | Interrupt or quit / quit on an empty prompt / suspend (see Exit) |
 | `Shift+Tab` | Cycle the approval policy; clicking the mode on the input box, or `Enter` on it in navigation mode, opens the mode picker: `Enter` switches the session and saves it as `default_approval_policy`, `s` switches this session only. While the agent asks several questions at once, `Tab`/`Shift+Tab` (or `←→`, or a click on a tab) switch between them instead |
+| `Shift+Left` | Open the oldest non-blocking question waiting above the prompt; with none waiting, extend the prompt selection as usual |
 | `Shift+Up/Down` | Scroll the transcript |
 | `Shift+PgUp/PgDn` | Page the transcript: a whole screen from the bottom, then less the rows the pinned prompt covers |
 | `Home` / `End` on an empty prompt, `Ctrl+Home` / `Ctrl+End` | Jump to the top / bottom of the transcript (in a resumed session, the view stays on the top while older history loads, up to the transcript's 60,000-row limit; `End` or scrolling down stops it) |
@@ -95,6 +96,21 @@ Other keys in the main view:
 | `Ctrl+T` | Start or stop voice recording (with voice mode on) |
 | `Cmd+\`, `Alt+\` | Dock the todo list on the right |
 | `Ctrl+\` | Toggle the debug console |
+
+### Non-blocking questions
+
+The root agent can ask a question without waiting for its answer, then continue
+independent work. Up to 64 such questions wait in a one-row tray above the
+prompt. Press `Shift+Left` to open the oldest; number keys select options only
+while the question is open. Answering or pressing `Esc` returns to the prompt
+without opening the next question automatically. The answer or cancellation
+resumes the dependent work as a later user turn.
+
+Pending questions survive the end of the current turn and an app-server
+restart with the same callback ID. If another client answers one, it leaves
+the tray. Blocking questions keep their existing behavior and take the prompt
+when they arrive. Headless runs disable both kinds because nobody can answer
+interactively.
 
 ### Update
 
