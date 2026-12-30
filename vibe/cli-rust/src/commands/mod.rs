@@ -10,6 +10,7 @@ pub mod compact;
 pub mod compact_queue;
 mod dispatch;
 pub mod event;
+pub mod export;
 pub mod gate;
 pub mod h2;
 pub mod login;
