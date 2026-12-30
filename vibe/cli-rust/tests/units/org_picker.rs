@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 use vibe_rs::app::App;
 use vibe_rs::hints::{self, action, key};
-use vibe_rs::org_picker::{self, Event, oidc_required_message};
+use vibe_rs::org_picker::{self, oidc_required_message, Event};
 use vibe_rs::post_ready::AccountReads;
 use vibe_rs::server::CliAuthMechanism;
 use vibe_rs::setup::auth::oidc_tenants::{OidcListTenants, OidcTenantOption, OidcTenantRef};
